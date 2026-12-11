@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: code408-studio
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PYTHONUTF8
+        value: "1"
+      - key: DIO_STUDY_HOST
+        value: "0.0.0.0"

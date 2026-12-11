@@ -693,10 +693,12 @@ export default function App() {
                   <span className={`w-2 h-2 rounded-full shrink-0 ${isLocalBridge ? 'bg-[var(--success)]' : 'bg-[var(--action)]'}`} />
                   <span className="truncate">
                     {runtimeMode === 'local_server'
-                      ? '本地引擎 + GPT-5 订阅'
+                      ? typeof window !== 'undefined' && window.location.hostname.endsWith('.onrender.com')
+                        ? 'Render 云端全栈引擎'
+                        : '本地引擎 + GPT-5 订阅'
                       : runtimeMode === 'cloud_with_bridge'
                         ? '云端 + 本机 GPT-5 桥接'
-                        : '永久云端独立模式'}
+                        : '云端独立模式'}
                   </span>
                 </span>
                 <span className="mono text-[10px] text-[var(--text-muted)] shrink-0">v4.0</span>

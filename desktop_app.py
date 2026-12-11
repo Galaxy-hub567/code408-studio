@@ -34,7 +34,7 @@ import app as backend
 
 WINDOW_TITLE = "Code408 Studio — 408 数据结构 × 工程源码交叉学习"
 MUTEX_NAME = "Global\\Code408StudioSingleInstanceV4"
-NETLIFY_URL = "https://code408-studio.netlify.app/"
+RENDER_URL = "https://code408-studio.onrender.com/"
 RELEASES_URL = "https://github.com/Galaxy-hub567/code408-studio/releases"
 
 SPLASH_HTML = """<!doctype html>
@@ -325,7 +325,7 @@ def main() -> None:
                         pass
 
                 def _open_web(_icon=None, _item=None):
-                    webbrowser.open(NETLIFY_URL)
+                    webbrowser.open(RENDER_URL)
 
                 def _open_releases(_icon=None, _item=None):
                     webbrowser.open(RELEASES_URL)
@@ -345,7 +345,7 @@ def main() -> None:
 
                 menu = pystray.Menu(
                     pystray.MenuItem("显示 Code408 Studio 主窗口", _show_window, default=True),
-                    pystray.MenuItem("打开永久网页版 (Netlify)", _open_web),
+                    pystray.MenuItem("打开云端全栈版 (Render)", _open_web),
                     pystray.MenuItem("检查 GitHub Releases 更新", _open_releases),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem("彻底退出（关闭本地桥接）", _quit_app),

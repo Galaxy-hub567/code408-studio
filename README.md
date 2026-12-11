@@ -1,13 +1,13 @@
 # Code408 Studio v4.0 — 408 数据结构 × 任意真实工程源码交叉学习软件
 
 [![CI & Desktop Build](https://github.com/Galaxy-hub567/code408-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/Galaxy-hub567/code408-studio/actions/workflows/ci.yml)
-[![Live Web App](https://img.shields.io/badge/Live%20Studio-code408--studio.netlify.app-1A73E8?style=flat)](https://code408-studio.netlify.app)
+[![Live Web App](https://img.shields.io/badge/Live%20Studio-code408--studio.onrender.com-46E3B7?style=flat)](https://code408-studio.onrender.com)
 [![Python 3.12](https://img.shields.io/badge/Backend-Python%203.12%20%2B%20Tree--sitter-137333?style=flat)](app.py)
 [![Desktop App](https://img.shields.io/badge/Desktop-Windows%20WebView2%20%2B%20Tray-1B1C1D?style=flat)](desktop_app.py)
 
 > 将 **2027 王道《数据结构》+ 严蔚敏《数据结构（C语言版）》** 与 **真实软件工程源码（Tree-sitter 8 语言 AST + 跨文件调用图 + Git 增量复杂度体检）**、**16 张全中文可交互 Nano Banana 教科书级图解**、**FSRS-4.5 动态记忆排程 & 408 真题算法 OJ 沙箱**、以及 **ChatGPT Plus/Pro（GPT-5 订阅直连）多会话 AI 导师** 深度融合的成熟桌面 & 云端交叉学习软件。
 
-- **永久在线网页版（Netlify 全球 CDN 秒开）**：https://code408-studio.netlify.app
+- **Render 全栈在线版（完整 Python 后端 + FSRS + OJ 沙箱 + Tree-sitter AST）**：https://code408-studio.onrender.com
 - **独立 Windows 桌面软件**：原生 Microsoft Edge WebView2 + `pystray` 系统托盘后台驻留 + 单实例防多开互斥锁 + 暖纸平滑启动页 + 窗口尺寸位置持久化，双击桌面图标即可零白屏秒开。
 
 ---
