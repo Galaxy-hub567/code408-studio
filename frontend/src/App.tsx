@@ -290,15 +290,15 @@ export default function App() {
           <button
             type="button"
             onClick={() => setTab('dashboard')}
-            className="flex items-center gap-2 min-w-0 cursor-pointer"
+            className="flex items-center gap-2 shrink-0 cursor-pointer"
           >
             <span className="w-7 h-7 rounded-lg bg-[var(--action)] text-[var(--on-action)] mono font-bold text-[11px] flex items-center justify-center shrink-0">
               408
             </span>
-            <span className="font-semibold text-[15px] tracking-tight hidden sm:inline">Code408 Studio</span>
+            <span className="font-semibold text-[15px] tracking-tight whitespace-nowrap hidden sm:inline">Code408 Studio</span>
           </button>
 
-          <span className="text-[var(--control-border)] hidden md:inline">/</span>
+          <span className="text-[var(--control-border)] hidden xl:inline">/</span>
 
           <select
             aria-label="当前分析工程"
@@ -310,7 +310,7 @@ export default function App() {
               }
               setActiveProjectId(e.target.value);
             }}
-            className="hidden md:block min-w-[136px] max-w-[190px] whitespace-nowrap px-3 py-1.5 rounded-full border border-[var(--divider)] bg-[var(--surface)] text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--control-border)] cursor-pointer truncate focus:outline-none shrink-0"
+            className="hidden xl:block min-w-[140px] max-w-[190px] whitespace-nowrap px-3 py-1.5 rounded-full border border-[var(--divider)] bg-[var(--surface)] text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--control-border)] cursor-pointer truncate focus:outline-none shrink-0"
           >
             {projects.map((p) => (
               <option key={p.id} value={p.id}>

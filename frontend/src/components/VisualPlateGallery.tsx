@@ -395,12 +395,12 @@ export const VisualPlateGallery: React.FC<VisualPlateGalleryProps> = ({
                 </div>
               </div>
 
-              <div className="flex-1 overflow-auto p-5 bg-[#F7F6F2] flex items-center justify-center">
+              <div className="flex-1 min-h-[360px] max-h-[74vh] overflow-auto p-5 bg-[#F7F6F2] flex items-center justify-center">
                 <img
                   src={activePlate.src}
                   alt={activePlate.title}
-                  style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: zoom === 1 ? '100%' : 'none' }}
-                  className="rounded-xl shadow-sm transition-all duration-150"
+                  style={{ width: zoom === 1 ? '100%' : `${Math.round(zoom * 100)}%`, maxWidth: zoom === 1 ? '1080px' : 'none' }}
+                  className="block h-auto rounded-xl shadow-sm transition-all duration-150"
                 />
               </div>
 
