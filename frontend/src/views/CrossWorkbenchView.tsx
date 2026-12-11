@@ -125,6 +125,26 @@ export const CrossWorkbenchView: React.FC<CrossWorkbenchViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rightTab, chapter?.id]);
 
+  // Keyboard shortcuts: [ / ] switch chapters, Space toggles Cloze mode
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '[' && chIndex > 0) {
+        e.preventDefault();
+        onSelectChapter(chapters[chIndex - 1].id);
+      } else if (e.key === ']' && chIndex < chapters.length - 1) {
+        e.preventDefault();
+        onSelectChapter(chapters[chIndex + 1].id);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        setClozeHidden((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [chIndex, chapters, onSelectChapter]);
+
   if (!chapter) return null;
 
   const isCustomProj = Boolean(activeProject && !activeProject.builtin);

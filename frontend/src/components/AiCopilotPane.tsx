@@ -1,16 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AtSign,
   Bot,
   Brain,
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileCode2,
   Flame,
+  History,
   Maximize2,
   Minimize2,
   Network,
+  Plus,
   PlusCircle,
   RefreshCw,
+  RotateCcw,
   Send,
   Settings2,
   Square,
@@ -20,7 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, getStoredAiPrefs, saveStoredAiPrefs, type StoredAiPrefs } from '../api';
-import type { AiProvider, AiStatus, GlossaryTerm, RuntimeMode } from '../types';
+import type { AiProvider, AiSessionSummary, AiStatus, CodeTreeItem, GlossaryTerm, RuntimeMode } from '../types';
 import { RichAiMessage } from './RichAiMessage';
 
 interface ChatMsg {
@@ -29,6 +34,8 @@ interface ChatMsg {
   reasoning?: string;
   draftQuestions?: any[];
   imported?: boolean;
+  mentionedFiles?: string[];
+  failedPrompt?: string;
   meta?: { provider?: string; model?: string; elapsedSec?: number };
 }
 
@@ -47,6 +54,7 @@ interface AiCopilotPaneProps {
   chapterId: string;
   chapterTitle: string;
   pageContext: string;
+  codeFiles?: CodeTreeItem[];
   glossary: GlossaryTerm[];
   externalAsk?: ExternalAiPrompt | null;
   onJumpChapter: (cid: string) => void;
@@ -69,6 +77,7 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
   chapterId,
   chapterTitle,
   pageContext,
+  codeFiles = [],
   glossary,
   externalAsk,
   onJumpChapter,
@@ -77,12 +86,18 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
 }) => {
   const [wide, setWide] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showSessions, setShowSessions] = useState(false);
+  const [sessions, setSessions] = useState<AiSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>('');
+  const [mentionedFiles, setMentionedFiles] = useState<string[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [prefs, setPrefs] = useState<StoredAiPrefs>(() => getStoredAiPrefs());
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [streamStatus, setStreamStatus] = useState('');
   const [streamReasoning, setStreamReasoning] = useState('');
+  const [streamDelta, setStreamDelta] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [interactionId, setInteractionId] = useState('');
   const [expandedReasoning, setExpandedReasoning] = useState<Record<number, boolean>>({});
@@ -90,16 +105,50 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastExtId = useRef(0);
 
-  const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      role: 'assistant',
-      text: [
-        '### AI 交叉学习助手已就绪',
-        '已自动挂载当前项目源码与 408 章节上下文。支持 **Mermaid 矢量架构图（可缩放与导出高清 PNG）**、**对比表格**、**KaTeX 推导**，以及**基于本项目源码一键出题并入库**。',
-        '> 💡 本机运行 `start_study_lab.bat` 时，自动直连你的 **ChatGPT Plus/Pro 订阅额度（GPT-5 · 零 API 费）**；也支持自由切换 OpenAI / DeepSeek / Ollama / Gemini。',
-      ].join('\n\n'),
-    },
-  ]);
+  const WELCOME_MSG: ChatMsg = {
+    role: 'assistant',
+    text: [
+      '### AI 交叉学习助手已就绪',
+      '已自动挂载当前项目源码与 408 章节上下文。支持 **Mermaid 矢量架构图**、**多会话历史持久化**、输入框键入 **`@文件名` 注入多文件真实源码**，以及**流式实时输出**。',
+      '> 💡 运行桌面版 Code408 Studio 或 `start_study_lab.bat` 时，自动直连本机 **ChatGPT Plus/Pro 订阅额度（GPT-5 · 零 API 费）**；也支持 OpenAI / DeepSeek / Ollama / Gemini。',
+    ].join('\n\n'),
+  };
+
+  const [messages, setMessages] = useState<ChatMsg[]>([WELCOME_MSG]);
+
+  const loadSessions = async () => {
+    try {
+      const res = await api.listAiSessions(projectId);
+      setSessions(res.sessions || []);
+    } catch {}
+  };
+
+  const startNewSession = () => {
+    setActiveSessionId('');
+    setInteractionId('');
+    setMessages([WELCOME_MSG]);
+    setMentionedFiles([]);
+    setShowSessions(false);
+  };
+
+  const openSession = async (sid: string) => {
+    try {
+      const detail = await api.getAiSession(sid);
+      setActiveSessionId(sid);
+      setInteractionId(detail.session.interaction_id || '');
+      const loaded: ChatMsg[] = (detail.messages || []).map((m) => ({
+        role: m.role,
+        text: m.content,
+        reasoning: m.reasoning,
+        mentionedFiles: m.mentioned_files,
+        meta: m.provider || m.model ? { provider: m.provider, model: m.model, elapsedSec: m.elapsed_sec } : undefined,
+      }));
+      setMessages(loaded.length ? loaded : [WELCOME_MSG]);
+      setShowSessions(false);
+    } catch (e: any) {
+      onToast(e?.message || '加载历史会话失败', 'err');
+    }
+  };
 
   const loadStatus = async (refresh = false) => {
     try {
@@ -121,7 +170,15 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
 
   useEffect(() => {
     setInteractionId('');
+    setMentionedFiles([]);
+    loadSessions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
+
+  useEffect(() => {
+    if (open) loadSessions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     if (!sending) { setElapsedSec(0); return; }
@@ -132,7 +189,7 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [messages, streamStatus, streamReasoning, open]);
+  }, [messages, streamStatus, streamReasoning, streamDelta, open]);
 
   const subReady = Boolean(aiStatus?.chatgpt_sub?.logged_in);
   const effProvider: 'chatgpt_sub' | 'openai_compat' | 'gemini' =
@@ -155,15 +212,31 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
     const userPrompt = (textOverride ?? input).trim();
     if (!userPrompt || sending) return;
     if (!textOverride) setInput('');
+    setMentionQuery(null);
+    const attachedFiles = [...mentionedFiles];
     const shownText = displayLabel || userPrompt;
-    setMessages((prev) => {
-      const last = prev[prev.length - 1];
-      if (last && last.role === 'user' && last.text === shownText) return prev;
-      return [...prev, { role: 'user', text: shownText }];
-    });
+    let sid = activeSessionId;
+    if (!sid) {
+      try {
+        const created = await api.upsertAiSession({
+          title: shownText.slice(0, 36),
+          project_id: projectId,
+          chapter_id: chapterId,
+          provider: effProvider,
+          model: activeModel,
+        });
+        sid = created.session_id;
+        setActiveSessionId(sid);
+      } catch {}
+    }
+
+    const userMsg: ChatMsg = { role: 'user', text: shownText, mentionedFiles: attachedFiles.length ? attachedFiles : undefined };
+    const nextHistory = [...messages, userMsg];
+    setMessages(nextHistory);
     setSending(true);
-    setStreamStatus('正在组装项目源码与 408 上下文…');
+    setStreamStatus(attachedFiles.length ? `正在注入 ${attachedFiles.length} 个 @源码文件与 408 上下文…` : '正在组装项目源码与 408 上下文…');
     setStreamReasoning('');
+    setStreamDelta('');
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -176,39 +249,76 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
           provider: effProvider,
           model: activeModel,
           interaction_id: interactionId,
+          session_id: sid || undefined,
+          project_id: projectId,
+          chapter_id: chapterId,
+          mentioned_files: attachedFiles,
           api_key: effProvider === 'gemini' ? prefs.geminiKey : prefs.openaiKey,
           base_url: effProvider === 'gemini' ? prefs.geminiBaseUrl : prefs.openaiBaseUrl,
         },
         (ev) => {
           if (ev.type === 'status' && ev.message) setStreamStatus(ev.message);
-          else if (ev.type === 'reasoning' && ev.text) setStreamReasoning((r) => (r ? `${r}\n${ev.text}` : ev.text!));
+          else if (ev.type === 'reasoning' && ev.text) setStreamReasoning((r) => (r ? `${r}${ev.text}` : ev.text!));
+          else if (ev.type === 'delta' && ev.text) setStreamDelta((d) => d + ev.text!);
           else if (ev.type === 'done') {
             if (ev.interaction_id) setInteractionId(ev.interaction_id);
-            setMessages((prev) => [
-              ...prev,
-              {
-                role: 'assistant',
-                text: ev.reply || '（模型未返回内容）',
-                reasoning: ev.reasoning,
-                meta: { provider: ev.provider, model: ev.model, elapsedSec: ev.elapsed_sec },
-              },
-            ]);
+            if (ev.session_id) {
+              sid = ev.session_id;
+              setActiveSessionId(ev.session_id);
+            }
+            const assistantMsg: ChatMsg = {
+              role: 'assistant',
+              text: ev.reply || '（模型未返回内容）',
+              reasoning: ev.reasoning,
+              meta: { provider: ev.provider, model: ev.model, elapsedSec: ev.elapsed_sec },
+            };
+            setMessages((prev) => {
+              const updated = [...prev, assistantMsg];
+              if (runtimeMode === 'cloud_standalone' && sid) {
+                api
+                  .upsertAiSession({
+                    id: sid,
+                    title: shownText.slice(0, 36),
+                    project_id: projectId,
+                    chapter_id: chapterId,
+                    provider: ev.provider || effProvider,
+                    model: ev.model || activeModel,
+                    messages: updated
+                      .filter((m) => m !== WELCOME_MSG)
+                      .map((m) => ({
+                        role: m.role,
+                        content: m.text,
+                        reasoning: m.reasoning,
+                        provider: m.meta?.provider,
+                        model: m.meta?.model,
+                        elapsed_sec: m.meta?.elapsedSec,
+                        mentioned_files: m.mentionedFiles,
+                      })),
+                  })
+                  .then(() => loadSessions())
+                  .catch(() => {});
+              } else {
+                loadSessions();
+              }
+              return updated;
+            });
           } else if (ev.type === 'error') {
-            setMessages((prev) => [...prev, { role: 'assistant', text: `> ⚠️ **调用未成功**：${ev.error}` }]);
+            setMessages((prev) => [...prev, { role: 'assistant', text: `> ⚠️ **调用未成功**：${ev.error}`, failedPrompt: userPrompt }]);
           }
         },
         ctrl.signal
       );
     } catch (e: any) {
       if (e?.name === 'AbortError') {
-        setMessages((prev) => [...prev, { role: 'assistant', text: '> 已中止本次生成，可直接重试或切换「极速」档位。' }]);
+        setMessages((prev) => [...prev, { role: 'assistant', text: '> 已中止本次生成，可直接点击重试或切换「极速」档位。', failedPrompt: userPrompt }]);
       } else {
-        setMessages((prev) => [...prev, { role: 'assistant', text: `> ⚠️ **连接异常**：${e?.message || e}` }]);
+        setMessages((prev) => [...prev, { role: 'assistant', text: `> ⚠️ **连接异常**：${e?.message || e}`, failedPrompt: userPrompt }]);
       }
     } finally {
       setSending(false);
       setStreamStatus('');
       setStreamReasoning('');
+      setStreamDelta('');
       abortRef.current = null;
     }
   };
@@ -299,12 +409,30 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setShowSessions((s) => !s);
+              setShowSettings(false);
+            }}
+            title={`历史会话列表 (${sessions.length})`}
+            className={`p-1.5 rounded-md cursor-pointer inline-flex items-center gap-1 text-[11px] ${showSessions ? 'bg-[var(--action-subtle)] text-[var(--action)]' : 'hover:bg-[var(--surface-sunken)] text-[var(--text-muted)]'}`}
+          >
+            <History className="w-3.5 h-3.5" />
+            {sessions.length > 0 && <span className="num">{sessions.length}</span>}
+          </button>
+          <button type="button" onClick={startNewSession} title="开启新对话" className="p-1.5 rounded-md hover:bg-[var(--surface-sunken)] text-[var(--text-muted)] cursor-pointer">
+            <Plus className="w-3.5 h-3.5" />
+          </button>
           <button type="button" onClick={() => loadStatus(true)} title="刷新本机 ChatGPT 订阅状态" className="p-1.5 rounded-md hover:bg-[var(--surface-sunken)] text-[var(--text-muted)] cursor-pointer">
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setShowSettings((s) => !s)}
+            onClick={() => {
+              setShowSettings((s) => !s);
+              setShowSessions(false);
+            }}
             title="切换 AI 引擎与参数（ChatGPT 订阅 / OpenAI / DeepSeek / Gemini）"
             className={`p-1.5 rounded-md cursor-pointer ${showSettings ? 'bg-[var(--action-subtle)] text-[var(--action)]' : 'hover:bg-[var(--surface-sunken)] text-[var(--text-muted)]'}`}
           >
@@ -318,6 +446,54 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Collapsible Multi-Session History Drawer */}
+      {showSessions && (
+        <div className="p-3 border-b border-[var(--divider)] bg-[var(--rail)] space-y-2 text-xs animate-rise max-h-[240px] overflow-y-auto">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[var(--text)]">持久化历史会话（{sessions.length}）</span>
+            <button type="button" onClick={startNewSession} className="btn-primary text-[11px] px-2.5 py-1 inline-flex items-center gap-1">
+              <Plus className="w-3 h-3" /> 新建对话
+            </button>
+          </div>
+          {sessions.length === 0 ? (
+            <div className="text-[11px] text-[var(--text-muted)] py-2">暂无历史会话，发出第一条提问将自动保存。</div>
+          ) : (
+            <div className="space-y-1">
+              {sessions.map((s) => (
+                <div
+                  key={s.id}
+                  onClick={() => openSession(s.id)}
+                  className={`px-2.5 py-2 rounded-lg border cursor-pointer flex items-center justify-between gap-2 ${
+                    s.id === activeSessionId
+                      ? 'bg-[var(--action-subtle)] border-[var(--action)] text-[var(--action)]'
+                      : 'bg-[var(--surface)] border-[var(--divider)] hover:bg-[var(--surface-hover)] text-[var(--text)]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium truncate">{s.title}</div>
+                    <div className="text-[10px] text-[var(--text-muted)] num">
+                      {s.message_count} 条消息 · {s.updated_at?.slice(0, 16).replace('T', ' ')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      await api.deleteAiSession(s.id);
+                      if (s.id === activeSessionId) startNewSession();
+                      loadSessions();
+                    }}
+                    className="p-1 rounded hover:bg-[var(--error-bg)] text-[var(--text-muted)] hover:text-[var(--error)] cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Collapsible Run Settings Drawer (Google AI Studio Style) */}
       {showSettings && (
@@ -482,8 +658,19 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
         {messages.map((m, idx) => (
           <div key={idx} className={m.role === 'user' ? 'flex justify-end' : 'space-y-1.5'}>
             {m.role === 'user' ? (
-              <div className="max-w-[88%] px-3 py-2 rounded-xl bg-[var(--action)] text-[var(--on-action)] text-xs leading-relaxed">
-                {m.text}
+              <div className="max-w-[88%] space-y-1">
+                {m.mentionedFiles && m.mentionedFiles.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {m.mentionedFiles.map((fp) => (
+                      <span key={fp} className="mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--action-subtle)] text-[var(--action)]">
+                        @{fp.split('/').pop()}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="px-3 py-2 rounded-xl bg-[var(--action)] text-[var(--on-action)] text-xs leading-relaxed">
+                  {m.text}
+                </div>
               </div>
             ) : (
               <div className="p-3.5 rounded-xl bg-[var(--surface)] border border-[var(--divider)] space-y-2">
@@ -506,6 +693,19 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
                 )}
 
                 <RichAiMessage text={m.text} glossary={glossary} onJumpChapter={onJumpChapter} />
+
+                {m.failedPrompt && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={sending}
+                      onClick={() => sendMessage(m.failedPrompt)}
+                      className="btn-ghost text-[11px] px-2.5 py-1 inline-flex items-center gap-1 text-[var(--action)]"
+                    >
+                      <RotateCcw className="w-3 h-3" /> 一键重试
+                    </button>
+                  </div>
+                )}
 
                 {m.draftQuestions && m.draftQuestions.length > 0 && (
                   <div className="pt-2 border-t border-[var(--divider)] flex items-center justify-between gap-2">
@@ -542,7 +742,7 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
         ))}
 
         {sending && (
-          <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--divider)] space-y-1.5 text-xs">
+          <div className="p-3 rounded-xl bg-[var(--surface)] border border-[var(--divider)] space-y-2 text-xs">
             <div className="flex items-center justify-between text-[var(--action)] font-medium">
               <span>{streamStatus || '正在生成…'}</span>
               <span className="mono num">{elapsedSec}s</span>
@@ -550,28 +750,95 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
             {streamReasoning && (
               <div className="text-[11px] text-[var(--text-muted)] line-clamp-4 whitespace-pre-line">{streamReasoning}</div>
             )}
+            {streamDelta && (
+              <div className="pt-1 border-t border-[var(--divider)]">
+                <RichAiMessage text={streamDelta} glossary={glossary} onJumpChapter={onJumpChapter} />
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {/* Bottom Prompt Input (extra bottom clearance on *.netlify.app clears floating host badge completely) */}
+      {/* Bottom Prompt Input with @filename multi-file context picker */}
       <div
-        className={`px-4 pt-3 border-t border-[var(--divider)] bg-[var(--surface)] space-y-2 shrink-0 ${
+        className={`relative px-4 pt-3 border-t border-[var(--divider)] bg-[var(--surface)] space-y-2 shrink-0 ${
           isNetlifyHost ? 'pb-[76px]' : 'pb-4'
         }`}
       >
+        {/* @file Autocomplete Popup */}
+        {mentionQuery !== null && codeFiles.length > 0 && (
+          <div className="absolute left-4 right-4 bottom-full mb-1.5 max-h-48 overflow-y-auto rounded-xl border border-[var(--divider)] bg-[var(--surface)] p-1.5 space-y-0.5 z-20" style={{ boxShadow: 'var(--shadow-2)' }}>
+            <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)] flex items-center justify-between">
+              <span>选择要注入上下文的真实源码文件 (@)</span>
+              <button type="button" onClick={() => setMentionQuery(null)} className="cursor-pointer hover:text-[var(--text)]">关闭</button>
+            </div>
+            {codeFiles
+              .filter((f) => f.path.toLowerCase().includes(mentionQuery.toLowerCase()))
+              .slice(0, 8)
+              .map((f) => (
+                <button
+                  key={f.path}
+                  type="button"
+                  onClick={() => {
+                    if (!mentionedFiles.includes(f.path)) {
+                      setMentionedFiles((prev) => [...prev.slice(-3), f.path]);
+                    }
+                    setInput((val) => val.replace(/@[^\s@]*$/, ''));
+                    setMentionQuery(null);
+                  }}
+                  className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--action-subtle)] text-xs flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="mono text-[11px] text-[var(--text)] truncate inline-flex items-center gap-1.5">
+                    <FileCode2 className="w-3.5 h-3.5 text-[var(--action)] shrink-0" /> {f.path}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)] shrink-0 num">{f.lines} 行</span>
+                </button>
+              ))}
+          </div>
+        )}
+
+        {/* Active @file Chips */}
+        {mentionedFiles.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {mentionedFiles.map((fp) => (
+              <span
+                key={fp}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--action-subtle)] text-[var(--action)] mono text-[10.5px]"
+              >
+                @{fp.split('/').pop()}
+                <button
+                  type="button"
+                  onClick={() => setMentionedFiles((prev) => prev.filter((x) => x !== fp))}
+                  className="hover:text-[var(--error)] cursor-pointer"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <div className="flex items-end gap-1.5">
           <textarea
             rows={2}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setInput(val);
+              const m = val.match(/@([^\s@]*)$/);
+              setMentionQuery(m ? m[1] : null);
+            }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && mentionQuery !== null) {
+                setMentionQuery(null);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 sendMessage();
               }
             }}
-            placeholder="问 GPT-5 任何关于本项目代码或 408 的问题… (Enter 发送)"
+            placeholder="问 GPT-5 任何问题… 输入 @ 可引用多个真实源码文件 (Enter 发送)"
             className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[var(--divider)] bg-[var(--rail)] text-xs text-[var(--text)] resize-none focus:outline-none focus:border-[var(--action)]"
           />
           {sending ? (
@@ -585,16 +852,23 @@ export const AiCopilotPane: React.FC<AiCopilotPaneProps> = ({
           )}
         </div>
         <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
-          <span className="truncate">已挂载：{projectName} · {chapterTitle}</span>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMentionQuery((q) => (q === null ? '' : null))}
+              className="hover:text-[var(--action)] inline-flex items-center gap-0.5 cursor-pointer shrink-0 font-medium"
+              title="引用项目中的真实源码文件作为上下文"
+            >
+              <AtSign className="w-3 h-3" /> 引用文件
+            </button>
+            <span className="truncate">· {projectName} · {chapterTitle}</span>
+          </div>
           <button
             type="button"
-            onClick={() => {
-              setMessages([messages[0]]);
-              setInteractionId('');
-            }}
+            onClick={startNewSession}
             className="hover:text-[var(--text)] inline-flex items-center gap-1 cursor-pointer shrink-0"
           >
-            <Trash2 className="w-3 h-3" /> 清空
+            <Trash2 className="w-3 h-3" /> 新对话
           </button>
         </div>
       </div>

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Build standalone Windows desktop software (Code408 Studio.exe) with PyInstaller."""
+"""Build standalone Windows desktop software (Code408 Studio.exe v4.0) with PyInstaller."""
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -13,6 +12,18 @@ ROOT = Path(__file__).resolve().parent.parent
 RELEASE_DIR = ROOT / "release"
 BUILD_WORK = ROOT / "build" / "pyinstaller"
 ICON_PATH = ROOT / "assets" / "code408.ico"
+
+TS_PACKAGES = [
+    "tree_sitter",
+    "tree_sitter_python",
+    "tree_sitter_javascript",
+    "tree_sitter_typescript",
+    "tree_sitter_c",
+    "tree_sitter_cpp",
+    "tree_sitter_java",
+    "tree_sitter_go",
+    "tree_sitter_rust",
+]
 
 
 def main() -> None:
@@ -54,10 +65,26 @@ def main() -> None:
         "webview",
         "--hidden-import",
         "clr",
-        str(ROOT / "desktop_app.py"),
+        "--hidden-import",
+        "pystray",
+        "--hidden-import",
+        "pystray._win32",
+        "--hidden-import",
+        "PIL.Image",
+        "--hidden-import",
+        "fsrs_engine",
+        "--hidden-import",
+        "oj_runner",
+        "--hidden-import",
+        "project_analyzer",
+        "--hidden-import",
+        "ai_client",
     ]
+    for pkg in TS_PACKAGES:
+        cmd.extend(["--collect-all", pkg])
+    cmd.append(str(ROOT / "desktop_app.py"))
 
-    print("Running PyInstaller:", " ".join(cmd))
+    print("Running PyInstaller (v4.0 with pystray + 8-language Tree-sitter AST)...")
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
     subprocess.run(cmd, cwd=str(ROOT), env=env, check=True)
@@ -67,7 +94,7 @@ def main() -> None:
     if not exe_path.is_file():
         raise SystemExit(f"Build failed: {exe_path} not found")
 
-    # Smoke-test the compiled .exe (starts embedded server, verifies /api/health, shuts down cleanly)
+    # Smoke-test the compiled .exe (starts embedded server, verifies /api/health + Tree-sitter + 304 questions)
     smoke_marker = BUILD_WORK / "smoke_result.txt"
     if smoke_marker.exists():
         smoke_marker.unlink()
@@ -76,7 +103,7 @@ def main() -> None:
         [str(exe_path), "--smoke-test", "--smoke-out", str(smoke_marker)],
         capture_output=True,
         text=True,
-        timeout=25,
+        timeout=30,
     )
     marker_txt = smoke_marker.read_text(encoding="utf-8").strip() if smoke_marker.exists() else ""
     print("Smoke exit:", smoke.returncode, marker_txt or smoke.stdout.strip(), smoke.stderr.strip())

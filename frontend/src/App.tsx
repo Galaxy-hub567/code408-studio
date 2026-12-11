@@ -3,17 +3,21 @@ import {
   BookOpenCheck,
   Bot,
   Code2,
+  Download,
   FlaskConical,
   FolderGit2,
   GitBranch,
+  Keyboard,
   LayoutDashboard,
   Menu,
   Moon,
   NotebookPen,
+  RefreshCw,
   Search,
   Sparkles,
   SplitSquareHorizontal,
   Sun,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -70,6 +74,8 @@ export default function App() {
   });
   const [sound, setSound] = useState<AmbientSoundKind>('off');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   // Runtime & Data
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>('cloud_standalone');
@@ -88,7 +94,7 @@ export default function App() {
   const [workbenchRightTab, setWorkbenchRightTab] = useState<'code' | 'viz' | 'quiz'>('code');
   const [codeTarget, setCodeTarget] = useState<CodeRef | null>(null);
   const [labAction, setLabAction] = useState<{ kind: 'explain_sql' | 'benchmark'; preset_id?: string; exp_id?: string } | null>(null);
-  const [practiceInitMode, setPracticeInitMode] = useState<'practice' | 'dio_code' | 'wrong' | 'exam'>('practice');
+  const [practiceInitMode, setPracticeInitMode] = useState<'practice' | 'fsrs' | 'oj' | 'dio_code' | 'wrong' | 'exam'>('practice');
   const [notebookInitTab, setNotebookInitTab] = useState<'notes' | 'glossary' | 'cheatsheet'>('notes');
   const [glossarySearch, setGlossarySearch] = useState('');
   const [externalAiAsk, setExternalAiAsk] = useState<ExternalAiPrompt | null>(null);
@@ -162,13 +168,68 @@ export default function App() {
       } else if (e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         setAiOpen((v) => !v);
+      } else if (e.key === '?' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setNavDrawerOpen(false);
+        setShortcutsOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  const handleExportBackup = async () => {
+    try {
+      const data = await api.exportFullBackup();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Code408-Studio-Backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.push('已导出全量学习备份（含 FSRS、错题、笔记、AI 会话与路线图）！', 'ok');
+    } catch (e: any) {
+      toast.push(e?.message || '导出备份失败', 'err');
+    }
+  };
+
+  const handleImportBackup = async (file: File | null) => {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await api.importFullBackup(parsed);
+      const summary = Object.entries(res.imported || {})
+        .filter(([, v]) => v > 0)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(' · ');
+      toast.push(`备份合并恢复成功！${summary || '数据已同步'}`, 'ok');
+      const [ov, nt] = await Promise.all([api.getOverview(), api.getNotes()]);
+      setOverview(ov);
+      setNotesMap(nt.notes);
+    } catch (e: any) {
+      toast.push(e?.message || '备份文件格式不正确', 'err');
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const u = await api.checkGithubUpdate();
+      if (u.has_update) {
+        toast.push(`发现新版本 v${u.latest_version}（当前 v${u.current_version}），点击前往 Releases 下载`, 'info');
+        if (u.release_url) window.open(u.release_url, '_blank', 'noopener');
+      } else {
+        toast.push(`当前已是最新版本 Code408 Studio v${u.current_version}`, 'ok');
+      }
+    } catch {
+      toast.push('检查更新暂时不可用，请检查网络连接', 'info');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === activeProjectId) || projects[0] || null,
@@ -351,6 +412,15 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setShortcutsOpen(true)}
+            title="键盘快捷键速查 (?)"
+            className="w-9 h-9 rounded-full hover:bg-[var(--surface-sunken)] hidden sm:flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
+          >
+            <Keyboard className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setDark((d) => !d)}
             title={dark ? '切换暖纸浅色模式' : '切换 Google AI Studio 深色模式'}
             className="w-9 h-9 rounded-full hover:bg-[var(--surface-sunken)] flex items-center justify-center text-[var(--text-secondary)] cursor-pointer"
@@ -497,6 +567,7 @@ export default function App() {
                 <PracticeView
                   chapters={chapters}
                   glossary={glossary}
+                  runtimeMode={runtimeMode}
                   initialMode={practiceInitMode}
                   onRefreshOverview={refreshOverview}
                   onJumpCode={(ref) => openCodeRef(ref)}
@@ -505,6 +576,7 @@ export default function App() {
                     openChapter(hit?.id || activeChapterId, 'viz');
                   }}
                   onJumpChapter={(cid) => openChapter(cid, 'code')}
+                  onAskAi={askAi}
                   onToast={toast.push}
                 />
               </div>
@@ -615,17 +687,57 @@ export default function App() {
               ))}
             </nav>
 
-            <div className="p-4 border-t border-[var(--divider)] space-y-3">
-              <div className="px-3 py-2 rounded-xl bg-[var(--canvas)] border border-[var(--divider)] text-xs text-[var(--text-secondary)] flex items-center gap-2">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${isLocalBridge ? 'bg-[var(--success)]' : 'bg-[var(--action)]'}`} />
-                <span className="truncate">
-                  {runtimeMode === 'local_server'
-                    ? '本地引擎 + GPT-5 订阅'
-                    : runtimeMode === 'cloud_with_bridge'
-                      ? '云端 + 本机 GPT-5 桥接'
-                      : '永久云端独立模式'}
+            <div className="p-4 border-t border-[var(--divider)] space-y-2.5">
+              <div className="px-3 py-2 rounded-xl bg-[var(--canvas)] border border-[var(--divider)] text-xs text-[var(--text-secondary)] flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${isLocalBridge ? 'bg-[var(--success)]' : 'bg-[var(--action)]'}`} />
+                  <span className="truncate">
+                    {runtimeMode === 'local_server'
+                      ? '本地引擎 + GPT-5 订阅'
+                      : runtimeMode === 'cloud_with_bridge'
+                        ? '云端 + 本机 GPT-5 桥接'
+                        : '永久云端独立模式'}
+                  </span>
                 </span>
+                <span className="mono text-[10px] text-[var(--text-muted)] shrink-0">v4.0</span>
               </div>
+
+              {/* Cross-Mode Full Backup Export / Import & GitHub Update Check */}
+              <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={handleExportBackup}
+                  className="btn-ghost py-1.5 px-2 inline-flex items-center justify-center gap-1"
+                  title="导出全量学习数据 JSON（可在桌面版与网页版之间无损迁移）"
+                >
+                  <Download className="w-3 h-3" /> 导出备份
+                </button>
+                <label
+                  className="btn-ghost py-1.5 px-2 inline-flex items-center justify-center gap-1 cursor-pointer"
+                  title="导入 JSON 备份文件并智能合并"
+                >
+                  <Upload className="w-3 h-3" /> 恢复备份
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleImportBackup(e.target.files?.[0] || null);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={handleCheckUpdate}
+                  className="btn-ghost py-1.5 px-2 inline-flex items-center justify-center gap-1"
+                  title="检查 GitHub Releases 最新版本"
+                >
+                  <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} /> 检查更新
+                </button>
+              </div>
+
               <div className="flex items-center justify-between">
                 <button
                   type="button"
@@ -661,12 +773,54 @@ export default function App() {
         chapterId={activeChapter?.id || 'ch7'}
         chapterTitle={activeChapter ? `${activeChapter.short_title} ${activeChapter.title}` : '408 数据结构'}
         pageContext={aiPageContext}
+        codeFiles={codeFiles}
         glossary={glossary}
         externalAsk={externalAiAsk}
         onJumpChapter={(cid) => openChapter(cid, 'code')}
         onBankUpdated={refreshOverview}
         onToast={toast.push}
       />
+
+      {/* Keyboard Shortcuts Guide Modal (?) */}
+      {shortcutsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={() => setShortcutsOpen(false)}>
+          <div className="fixed inset-0 bg-black/40 backdrop-blur-[2px]" />
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-md studio-panel p-5 space-y-4 animate-rise"
+            style={{ boxShadow: 'var(--shadow-3)' }}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--divider)] pb-3">
+              <div className="flex items-center gap-2 font-semibold text-sm text-[var(--text)]">
+                <Keyboard className="w-4 h-4 text-[var(--action)]" /> Code408 Studio 键盘流快捷键
+              </div>
+              <button type="button" onClick={() => setShortcutsOpen(false)} className="p-1 rounded-full hover:bg-[var(--surface-sunken)] text-[var(--text-muted)] cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs">
+              {[
+                ['Ctrl / ⌘ + K', '打开全局命令面板（秒搜 408 章节、源码文件与术语）'],
+                ['Alt + A', '展开 / 收起右侧 GPT-5 导师抽屉'],
+                ['[  /  ]', '在「交叉精学」工作台切换上一章 / 下一章'],
+                ['Space', '一键切换「闭卷挖空背诵模式」遮罩'],
+                ['1 – 4', '刷题时秒选 A–D 选项；FSRS 判分后秒评 1–4 记忆等级'],
+                ['H', '展开 / 收起当前题目的第 1 级不剧透轻提示'],
+                ['Enter', '提交当前选项；判分后再次按 Enter 秒切下一题'],
+                ['@ (AI 输入框)', '唤起项目源码文件列表，注入多文件真实代码上下文'],
+                ['?', '打开 / 关闭本快捷键速查表'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between gap-3 py-1.5 border-b border-[var(--divider)] last:border-0">
+                  <span className="text-[var(--text-secondary)]">{desc}</span>
+                  <kbd className="mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--surface-sunken)] border border-[var(--control-border)] text-[var(--text)] shrink-0">
+                    {k}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Global Ctrl+K Command Palette */}
       <CommandPalette

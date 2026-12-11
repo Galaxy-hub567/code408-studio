@@ -1,33 +1,46 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, FileCheck2, RefreshCw, ShieldAlert, Target } from 'lucide-react';
+import { Brain, Clock, Code2, FileCheck2, RefreshCw, ShieldAlert, Target } from 'lucide-react';
 import { api } from '../api';
 import { MathText } from '../components/MathText';
+import { OjCodeRunner } from '../components/OjCodeRunner';
 import { QuestionRunner } from '../components/QuestionRunner';
-import type { ChapterData, CodeRef, ExamPaper, GlossaryTerm, SafeQuestion, WrongItem } from '../types';
+import type { ChapterData, CodeRef, ExamPaper, FsrsDueItem, GlossaryTerm, RuntimeMode, SafeQuestion, WrongItem } from '../types';
 
 interface PracticeViewProps {
   chapters: ChapterData[];
   glossary: GlossaryTerm[];
-  initialMode?: 'practice' | 'dio_code' | 'wrong' | 'exam';
+  runtimeMode?: RuntimeMode;
+  initialMode?: 'practice' | 'fsrs' | 'oj' | 'dio_code' | 'wrong' | 'exam';
   onRefreshOverview: () => void;
   onJumpCode: (ref: CodeRef) => void;
   onOpenViz: (vizId: string) => void;
   onJumpChapter: (cid: string) => void;
+  onAskAi?: (label: string, prompt: string) => void;
   onToast: (msg: string, kind?: 'ok' | 'info' | 'err') => void;
 }
 
 export const PracticeView: React.FC<PracticeViewProps> = ({
   chapters,
   glossary,
+  runtimeMode = 'cloud_standalone',
   initialMode = 'practice',
   onRefreshOverview,
   onJumpCode,
   onOpenViz,
   onJumpChapter,
+  onAskAi,
   onToast,
 }) => {
-  const [tab, setTab] = useState<'practice' | 'wrong' | 'exam'>(
-    initialMode === 'wrong' ? 'wrong' : initialMode === 'exam' ? 'exam' : 'practice'
+  const [tab, setTab] = useState<'practice' | 'fsrs' | 'oj' | 'wrong' | 'exam'>(
+    initialMode === 'wrong'
+      ? 'wrong'
+      : initialMode === 'exam'
+        ? 'exam'
+        : initialMode === 'fsrs'
+          ? 'fsrs'
+          : initialMode === 'oj'
+            ? 'oj'
+            : 'practice'
   );
   const [chapterFilter, setChapterFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState(initialMode === 'dio_code' ? 'dio_code' : 'all');
@@ -36,6 +49,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   const [question, setQuestion] = useState<SafeQuestion | null>(null);
   const [emptyMsg, setEmptyMsg] = useState('');
   const [remaining, setRemaining] = useState(0);
+
+  // FSRS-4.5 state
+  const [fsrsQueue, setFsrsQueue] = useState<FsrsDueItem[]>([]);
+  const [fsrsMeta, setFsrsMeta] = useState({ due_count: 0, new_count: 0, total_cards: 0 });
+  const [fsrsIdx, setFsrsIdx] = useState(0);
 
   // Wrong queue
   const [wrongItems, setWrongItems] = useState<WrongItem[]>([]);
@@ -51,10 +69,21 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
     if (initialMode === 'dio_code') {
       setTab('practice');
       setKindFilter('dio_code');
-    } else if (initialMode === 'wrong' || initialMode === 'exam') {
+    } else if (initialMode === 'wrong' || initialMode === 'exam' || initialMode === 'fsrs' || initialMode === 'oj') {
       setTab(initialMode);
     }
   }, [initialMode]);
+
+  const loadFsrsDue = async () => {
+    try {
+      const res = await api.getFsrsDue(chapterFilter);
+      setFsrsQueue(res.items || []);
+      setFsrsMeta({ due_count: res.due_count, new_count: res.new_count, total_cards: res.total_cards });
+      setFsrsIdx(0);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '加载 FSRS 队列失败', 'err');
+    }
+  };
 
   const loadNext = async (excludeId = '', forceMode?: string) => {
     const mode = forceMode || (tab === 'wrong' ? 'wrong' : 'practice');
@@ -83,6 +112,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 
   useEffect(() => {
     if (tab === 'practice') loadNext();
+    if (tab === 'fsrs') loadFsrsDue();
     if (tab === 'wrong') loadWrongs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, chapterFilter, kindFilter, qtypeFilter, showResolved]);
@@ -127,6 +157,12 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           <button type="button" onClick={() => setTab('practice')} className={`text-xs px-3 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 ${tab === 'practice' ? 'btn-primary' : 'btn-ghost'}`}>
             <Target className="w-3.5 h-3.5" /> 常规交叉刷题
           </button>
+          <button type="button" onClick={() => setTab('fsrs')} className={`text-xs px-3 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 ${tab === 'fsrs' ? 'btn-primary' : 'btn-ghost'}`}>
+            <Brain className="w-3.5 h-3.5" /> FSRS 记忆排程
+          </button>
+          <button type="button" onClick={() => setTab('oj')} className={`text-xs px-3 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 ${tab === 'oj' ? 'btn-primary' : 'btn-ghost'}`}>
+            <Code2 className="w-3.5 h-3.5" /> 408 算法大题 OJ
+          </button>
           <button type="button" onClick={() => setTab('wrong')} className={`text-xs px-3 py-1.5 rounded-lg cursor-pointer inline-flex items-center gap-1.5 ${tab === 'wrong' ? 'btn-primary' : 'btn-ghost'}`}>
             <ShieldAlert className="w-3.5 h-3.5" /> 错题复习队列
           </button>
@@ -135,7 +171,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
           </button>
         </div>
 
-        {tab === 'practice' && (
+        {(tab === 'practice' || tab === 'fsrs') && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <select
               value={chapterFilter}
@@ -149,26 +185,34 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                 </option>
               ))}
             </select>
-            <select
-              value={kindFilter}
-              onChange={(e) => setKindFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-[var(--divider)] bg-[var(--surface)]"
-            >
-              <option value="all">全部交叉视角</option>
-              <option value="408_concept">仅 408 教材考题</option>
-              <option value="dio_code">仅 D.I.O 源码诊断</option>
-              <option value="hand_trace">仅手算跟踪主观题</option>
-            </select>
-            <select
-              value={qtypeFilter}
-              onChange={(e) => setQtypeFilter(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg border border-[var(--divider)] bg-[var(--surface)]"
-            >
-              <option value="all">全部题型</option>
-              <option value="choice">仅单选自动判分</option>
-              <option value="short">仅主观采分自评</option>
-            </select>
-            <span className="text-[var(--text-muted)] num">待新练：{remaining} 题</span>
+            {tab === 'practice' ? (
+              <>
+                <select
+                  value={kindFilter}
+                  onChange={(e) => setKindFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--divider)] bg-[var(--surface)]"
+                >
+                  <option value="all">全部交叉视角</option>
+                  <option value="408_concept">仅 408 教材考题</option>
+                  <option value="dio_code">仅 D.I.O 源码诊断</option>
+                  <option value="hand_trace">仅手算跟踪主观题</option>
+                </select>
+                <select
+                  value={qtypeFilter}
+                  onChange={(e) => setQtypeFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-[var(--divider)] bg-[var(--surface)]"
+                >
+                  <option value="all">全部题型</option>
+                  <option value="choice">仅单选自动判分</option>
+                  <option value="short">仅主观采分自评</option>
+                </select>
+                <span className="text-[var(--text-muted)] num">待新练：{remaining} 题</span>
+              </>
+            ) : (
+              <span className="text-[var(--text-muted)] num">
+                到期复习 <strong className="text-[var(--action)]">{fsrsMeta.due_count}</strong> · 新卡 {fsrsMeta.new_count} · 已追踪 {fsrsMeta.total_cards}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -207,6 +251,73 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* FSRS-4.5 SPACED REPETITION TAB */}
+      {tab === 'fsrs' && (
+        <div className="space-y-3">
+          {fsrsQueue[fsrsIdx] ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-[var(--text-muted)]">
+                <span>
+                  FSRS-4.5 动态记忆排程 · 当前第 <strong className="text-[var(--text)] num">{fsrsIdx + 1} / {fsrsQueue.length}</strong> 张卡片
+                  {fsrsQueue[fsrsIdx].reps > 0 && (
+                    <span className="ml-2 mono">
+                      稳定度 S={fsrsQueue[fsrsIdx].stability}d · 难度 D={fsrsQueue[fsrsIdx].difficulty} · 保持率 {Math.round(fsrsQueue[fsrsIdx].retrievability * 100)}%
+                    </span>
+                  )}
+                </span>
+                <button type="button" onClick={loadFsrsDue} className="btn-ghost text-xs px-2.5 py-1 inline-flex items-center gap-1">
+                  <RefreshCw className="w-3 h-3" /> 刷新到期队列
+                </button>
+              </div>
+              <QuestionRunner
+                question={fsrsQueue[fsrsIdx].question}
+                mode="fsrs"
+                glossary={glossary}
+                fsrsPreview={fsrsQueue[fsrsIdx].preview}
+                onFsrsRate={async (rating) => {
+                  try {
+                    const r = await api.reviewFsrs(fsrsQueue[fsrsIdx].question_id, rating);
+                    onToast(`FSRS 已排程：下次复习 ${r.interval_label}（S=${r.stability}d）`, 'ok');
+                    onRefreshOverview();
+                    if (fsrsIdx + 1 < fsrsQueue.length) {
+                      setFsrsIdx((i) => i + 1);
+                    } else {
+                      loadFsrsDue();
+                    }
+                  } catch (e: any) {
+                    onToast(e?.message || '排程保存失败', 'err');
+                  }
+                }}
+                onAnswered={onRefreshOverview}
+                onNext={() => {
+                  if (fsrsIdx + 1 < fsrsQueue.length) setFsrsIdx((i) => i + 1);
+                  else loadFsrsDue();
+                }}
+                onJumpCode={onJumpCode}
+                onOpenViz={onOpenViz}
+                onJumpChapter={onJumpChapter}
+                onToast={onToast}
+              />
+            </>
+          ) : (
+            <div className="card-paper p-10 text-center space-y-2">
+              <div className="text-base font-semibold text-[var(--text)]">当前筛选范围的 FSRS 到期卡片已全部清零！</div>
+              <p className="text-xs text-[var(--text-muted)] m-0">去尝试「408 算法大题 OJ」或「独立盲测闭卷」巩固吧。</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 408 CODING OJ SANDBOX TAB */}
+      {tab === 'oj' && (
+        <OjCodeRunner
+          runtimeMode={runtimeMode}
+          glossary={glossary}
+          onAskAi={onAskAi}
+          onToast={onToast}
+        />
       )}
 
       {/* WRONG QUEUE TAB */}
@@ -273,11 +384,11 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
             <div className="grid md:grid-cols-2 gap-4">
               <div className="card-paper p-5 space-y-3">
                 <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-[var(--dio-rose-tint)] text-[var(--dio-rose-deep)]">
-                  严格隔离盲测池（16 题）
+                  严格隔离盲测池（72 题）
                 </span>
                 <h2 className="text-lg font-bold text-[var(--text)] m-0">408 × D.I.O 独立盲测闭卷检验卷</h2>
                 <p className="text-xs text-[var(--text-secondary)] leading-relaxed m-0">
-                  全部 16 道题永不出现在常规刷题池中，自动隐藏一切提示，专治『刷原题刷熟的虚假掌握』，真正检验你的跨题迁移实力！
+                  全部 72 道盲测题永不出现在常规 232 题练习池中，自动隐藏一切提示，专治『刷原题刷熟的虚假掌握』，真正检验你的跨题迁移实力！
                 </p>
                 <button type="button" onClick={() => startExam('blind')} className="btn-primary text-xs px-4 py-2">
                   开始独立盲测闭卷（35 分钟参考）

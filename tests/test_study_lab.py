@@ -58,11 +58,11 @@ class TestStudyLabBackend(unittest.TestCase):
 
     def test_01_dataset_integrity(self) -> None:
         self.assertEqual(len(self.store.chapters), 8)
-        self.assertEqual(len(self.store.questions), 96)
+        self.assertGreaterEqual(len(self.store.questions), 300)
         ids = [q["id"] for q in self.store.questions]
         self.assertEqual(len(ids), len(set(ids)), "Duplicate question IDs found")
         blind_count = sum(1 for q in self.store.questions if q.get("is_blind"))
-        self.assertEqual(blind_count, 24)
+        self.assertGreaterEqual(blind_count, 72)
         for ch in self.store.chapters:
             self.assertTrue(len(ch.get("syllabus_sections", [])) >= 1)
             self.assertTrue(len(ch.get("worked_examples", [])) >= 1)
@@ -86,7 +86,7 @@ class TestStudyLabBackend(unittest.TestCase):
 
         status, exam = self._req("/api/exam-paper?kind=blind")
         self.assertEqual(status, 200)
-        self.assertEqual(len(exam["questions"]), 24)
+        self.assertGreaterEqual(len(exam["questions"]), 72)
         for eq in exam["questions"]:
             self.assertTrue(eq["is_blind"])
             self.assertIsNone(eq["hint_l1"])
@@ -212,6 +212,83 @@ class TestStudyLabBackend(unittest.TestCase):
         status, d = self._req(f"/api/projects/{proj['id']}", "DELETE")
         self.assertEqual(status, 200)
         self.assertTrue(d["ok"])
+
+    def test_08_fsrs_spaced_repetition(self):
+        status, due = self._req("/api/fsrs/due?chapter=ch1")
+        self.assertEqual(status, 200)
+        self.assertIsNotNone(due["question"])
+        qid = due["question"]["id"]
+        self.assertIn("1", due["interval_preview"])
+        self.assertIn("4", due["interval_preview"])
+
+        # Rate 3 (Good) -> scheduled >= 1 day
+        status, card = self._req("/api/fsrs/review", "POST", {"question_id": qid, "rating": 3})
+        self.assertEqual(status, 200)
+        self.assertEqual(card["reps"], 1)
+        self.assertGreaterEqual(card["scheduled_days"], 1)
+        self.assertGreater(card["stability"], 0)
+
+        # Rate 1 (Again) -> lapses += 1, relearning
+        status, card2 = self._req("/api/fsrs/review", "POST", {"question_id": qid, "rating": 1})
+        self.assertEqual(status, 200)
+        self.assertEqual(card2["lapses"], 1)
+        self.assertEqual(card2["state"], "relearning")
+
+    def test_09_oj_sandbox_ac_wa_and_security(self):
+        status, data = self._req("/api/oj/problems")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(len(data["problems"]), 10)
+        p = data["problems"][0]
+
+        # Run starter reference solution -> AC
+        status, res = self._req("/api/oj/run", "POST", {"problem_id": p["id"], "code": p["starter_python"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(res["verdict"], "AC")
+        self.assertEqual(res["passed"], res["total"])
+
+        # Wrong answer -> WA
+        bad_code = f"def {p['fn_name']}(*args):\n    return -999999\n"
+        status, res_wa = self._req("/api/oj/run", "POST", {"problem_id": p["id"], "code": bad_code})
+        self.assertEqual(status, 200)
+        self.assertEqual(res_wa["verdict"], "WA")
+
+        # Forbidden OS import -> sandbox blocks with RE
+        evil_code = f"import os\ndef {p['fn_name']}(*args): return os.getcwd()\n"
+        status, res_re = self._req("/api/oj/run", "POST", {"problem_id": p["id"], "code": evil_code})
+        self.assertEqual(status, 200)
+        self.assertEqual(res_re["verdict"], "RE")
+        self.assertIn("沙箱安全拦截", res_re["error"])
+
+    def test_10_ai_sessions_git_diff_and_full_backup(self):
+        # Multi-session AI persistence
+        status, sess = self._req("/api/ai/sessions", "POST", {"title": "第7章 B+ 树精研", "project_id": "dio-lab", "chapter_id": "ch7"})
+        self.assertEqual(status, 200)
+        sid = sess["id"]
+        self.store.append_ai_message(sid, "user", "解释最左前缀")
+        self.store.append_ai_message(sid, "assistant", "复合索引按定义顺序依次比较")
+        status, loaded = self._req(f"/api/ai/sessions/{sid}")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(loaded["messages"]), 2)
+
+        # Full backup export & idempotent restore merge
+        status, raw_bak = self._req("/api/backup/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(raw_bak["schema"], "code408-studio-backup-v4")
+        self.assertGreaterEqual(len(raw_bak["ai_sessions"]), 1)
+
+        status, imp = self._req("/api/backup/import", "POST", raw_bak)
+        self.assertEqual(status, 200)
+        self.assertTrue(imp["ok"])
+
+        # Delete session
+        status, deleted = self._req(f"/api/ai/sessions/{sid}", "DELETE")
+        self.assertEqual(status, 200)
+        self.assertTrue(deleted["ok"])
+
+        # Git diff incremental audit against this repo
+        status, gdiff = self._req("/api/projects/git-diff", "POST", {"repo_dir": str(Path(__file__).resolve().parent.parent)})
+        self.assertEqual(status, 200)
+        self.assertIn("changed_files", gdiff)
 
 
 if __name__ == "__main__":

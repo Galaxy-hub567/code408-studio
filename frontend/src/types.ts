@@ -106,6 +106,14 @@ export interface ProjectHotspot {
   advice: string;
 }
 
+export interface CallGraphEdge {
+  caller_file: string;
+  caller: string;
+  callee: string;
+  target_file: string;
+  line: number;
+}
+
 export interface ProjectItem {
   id: string;
   name: string;
@@ -121,6 +129,8 @@ export interface ProjectItem {
   anchor_count: number;
   anchors?: CodeAnchor[];
   hotspots?: ProjectHotspot[];
+  call_graph?: CallGraphEdge[];
+  ast_engine?: string;
   ai_summary?: string;
   created_at: string;
 }
@@ -382,4 +392,139 @@ export interface ExamPaper {
   duration_min: number;
   note: string;
   questions: SafeQuestion[];
+}
+
+export interface FsrsDueItem {
+  question_id: string;
+  chapter_id: string;
+  due_at: string;
+  state: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  retrievability: number;
+  preview: Record<string, string>;
+  question: SafeQuestion;
+}
+
+export interface FsrsDueResponse {
+  due_count: number;
+  new_count: number;
+  total_cards: number;
+  items: FsrsDueItem[];
+}
+
+export interface FsrsReviewResult {
+  ok: boolean;
+  question_id: string;
+  rating: number;
+  state: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  interval_days: number;
+  interval_label: string;
+  due_at: string;
+  preview: Record<string, string>;
+}
+
+export interface OjProblem {
+  id: string;
+  year: string;
+  chapter_id: string;
+  title: string;
+  difficulty: string;
+  fn_name: string;
+  description: string;
+  starter_python: string;
+  optimal_complexity: string;
+  rubric: string;
+  sample_cases: Array<{ args: any[]; expected: any; label: string }>;
+  case_count: number;
+  solved?: boolean;
+}
+
+export interface OjCaseResult {
+  index: number;
+  label: string;
+  ok: boolean;
+  ms: number;
+  expected: string;
+  actual: string;
+  stderr?: string;
+}
+
+export interface OjRunResult {
+  problem_id?: string;
+  verdict: 'AC' | 'WA' | 'TLE' | 'RE' | 'BLOCKED' | 'ERR';
+  passed: number;
+  total: number;
+  elapsed_ms: number;
+  error?: string;
+  cases: OjCaseResult[];
+  reference_solution?: string;
+  optimal_complexity?: string;
+}
+
+export interface AiSessionSummary {
+  id: string;
+  title: string;
+  project_id: string;
+  chapter_id: string;
+  provider?: string;
+  model?: string;
+  interaction_id?: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiSessionMessage {
+  id?: number;
+  role: 'user' | 'assistant';
+  content: string;
+  reasoning?: string;
+  provider?: string;
+  model?: string;
+  elapsed_sec?: number;
+  mentioned_files?: string[];
+  created_at?: string;
+}
+
+export interface AiSessionDetail {
+  session: AiSessionSummary;
+  messages: AiSessionMessage[];
+}
+
+export interface GitDiffAlert {
+  severity: 'warn' | 'info' | string;
+  kind?: string;
+  file: string;
+  line: number;
+  chapter_id: string;
+  title: string;
+  advice: string;
+}
+
+export interface GitDiffResult {
+  repo: string;
+  diff_mode: string;
+  changed_files: string[];
+  added_lines: number;
+  removed_lines: number;
+  alert_count: number;
+  alerts: GitDiffAlert[];
+  ast_engine?: string;
+  error?: string;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version?: string;
+  has_update: boolean;
+  release_url?: string;
+  notes?: string;
+  error?: string;
 }

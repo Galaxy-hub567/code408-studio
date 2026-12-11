@@ -496,6 +496,78 @@ def call_openai_compat(
     return {"ok": False, "status": status, "error": f"OpenAI 兼容接口 HTTP {status}: {emsg}"}
 
 
+def stream_openai_compat(
+    user_input: str,
+    system_instruction: str = CODE408_TUTOR_SYSTEM,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str = "",
+    timeout: int = 75,
+):
+    """True token-by-token SSE streaming for OpenAI / DeepSeek / OpenRouter / Ollama."""
+    root = (base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
+    endpoint = root if root.endswith("/chat/completions") else f"{root}/chat/completions"
+    chosen_model = (model or os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip()
+    key = (api_key or os.environ.get("OPENAI_API_KEY") or "").strip()
+    if not key and "127.0.0.1" not in root and "localhost" not in root:
+        yield {"type": "error", "error": "请填写 OpenAI / DeepSeek API Key，或切换为「ChatGPT 订阅额度直连」。"}
+        return
+
+    yield {"type": "status", "message": f"正在流式连接 {chosen_model}…"}
+    t0 = time.time()
+    payload = {
+        "model": chosen_model,
+        "stream": True,
+        "temperature": 0.35,
+        "messages": [
+            {"role": "system", "content": system_instruction},
+            {"role": "user", "content": user_input},
+        ],
+    }
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    ctx = ssl.create_default_context()
+    ctx.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0)
+    req = urllib.request.Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST", headers=headers)
+    parts: list[str] = []
+    reasoning_parts: list[str] = []
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            for raw_ln in resp:
+                ln = raw_ln.decode("utf-8", errors="replace").strip()
+                if not ln.startswith("data:"):
+                    continue
+                data_s = ln[5:].strip()
+                if data_s == "[DONE]":
+                    break
+                try:
+                    ev = json.loads(data_s)
+                    delta = ((ev.get("choices") or [{}])[0]).get("delta") or {}
+                    rc = delta.get("reasoning_content")
+                    if rc:
+                        reasoning_parts.append(str(rc))
+                        yield {"type": "reasoning", "text": str(rc)}
+                    tok = delta.get("content")
+                    if tok:
+                        parts.append(str(tok))
+                        yield {"type": "delta", "text": str(tok)}
+                except Exception:
+                    continue
+        yield {
+            "type": "done",
+            "reply": "".join(parts).strip() or "（模型未返回内容）",
+            "interaction_id": "",
+            "model": chosen_model,
+            "provider": "openai_compat",
+            "reasoning": "".join(reasoning_parts).strip(),
+            "elapsed_sec": round(time.time() - t0, 2),
+        }
+    except Exception as exc:
+        yield {"type": "error", "error": f"流式连接失败：{exc}"}
+
+
 def call_gemini(
     api_key: str,
     user_input: str,

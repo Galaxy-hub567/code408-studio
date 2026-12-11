@@ -248,3 +248,34 @@ html, body {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--divider); border-radius: 999px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--control-border); }
+
+/* Harmonized Swiss warm-paper stage for all 8 step-by-step interactive simulators */
+.viz-stage {
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow-1);
+}
+.viz-stage svg {
+  max-width: 100%;
+  height: auto;
+  border-radius: 12px;
+}
+.viz-stage input[type="range"] {
+  accent-color: var(--action);
+}
+
+/* Mobile & portrait tablet clean spacing */
+@media (max-width: 768px) {
+  html, body {
+    font-size: 14px;
+  }
+  .viz-stage {
+    padding: 12px;
+  }
+  .studio-panel,
+  .card-paper {
+    border-radius: 12px;
+  }
+}

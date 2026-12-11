@@ -18,10 +18,161 @@ import io
 import json
 import re
 import ssl
+import subprocess
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
+
+# ---------------- Real Multi-Language Tree-sitter AST Loader ----------------
+_TS_PARSERS: dict[str, Any] = {}
+_TS_INITIALIZED = False
+
+
+def _get_ts_parser(ext: str) -> Any | None:
+    """Lazy-load official Tree-sitter parser for 8 languages (.py/.js/.ts/.tsx/.c/.cpp/.java/.go/.rs)."""
+    global _TS_INITIALIZED
+    if not _TS_INITIALIZED:
+        _TS_INITIALIZED = True
+        try:
+            from tree_sitter import Language, Parser  # type: ignore
+
+            specs: list[tuple[tuple[str, ...], str, str]] = [
+                (("py",), "tree_sitter_python", "language"),
+                (("js", "jsx"), "tree_sitter_javascript", "language"),
+                (("ts",), "tree_sitter_typescript", "language_typescript"),
+                (("tsx",), "tree_sitter_typescript", "language_tsx"),
+                (("c", "h"), "tree_sitter_c", "language"),
+                (("cpp", "cc", "cxx", "hpp"), "tree_sitter_cpp", "language"),
+                (("java",), "tree_sitter_java", "language"),
+                (("go",), "tree_sitter_go", "language"),
+                (("rs",), "tree_sitter_rust", "language"),
+            ]
+            for exts, mod_name, fn_name in specs:
+                try:
+                    mod = __import__(mod_name)
+                    lang_ptr = getattr(mod, fn_name)()
+                    parser = Parser(Language(lang_ptr))
+                    for e in exts:
+                        _TS_PARSERS[e] = parser
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    return _TS_PARSERS.get(ext.lower().lstrip("."))
+
+
+def get_ast_engine_info() -> dict[str, Any]:
+    _get_ts_parser("py")
+    langs = sorted(_TS_PARSERS.keys())
+    return {
+        "tree_sitter_enabled": bool(langs),
+        "languages": langs,
+        "label": f"Tree-sitter 多语言 AST（{len(langs)} 种后缀）" if langs else "Python AST + 静态规则引擎",
+    }
+
+
+_TS_FUNC_TYPES = {
+    "function_definition", "function_declaration", "method_definition", "method_declaration",
+    "arrow_function", "function_item", "constructor_declaration",
+}
+_TS_LOOP_TYPES = {
+    "for_statement", "for_in_statement", "for_of_statement", "while_statement",
+    "do_statement", "enhanced_for_statement", "for_expression", "while_expression", "loop_expression",
+}
+_TS_CALL_TYPES = {"call", "call_expression", "method_invocation"}
+
+
+def _ts_node_text(node: Any, src_bytes: bytes) -> str:
+    return src_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+
+
+def _ts_extract_func_name(node: Any, src_bytes: bytes) -> str:
+    name_node = node.child_by_field_name("name")
+    if name_node is not None:
+        return _ts_node_text(name_node, src_bytes).strip()
+    decl = node.child_by_field_name("declarator")
+    if decl is not None:
+        m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(", _ts_node_text(decl, src_bytes))
+        if m:
+            return m.group(1)
+    # Arrow function assigned to variable: const foo = (...) => ...
+    parent = getattr(node, "parent", None)
+    if parent is not None and parent.type in ("variable_declarator", "pair", "assignment_expression"):
+        p_name = parent.child_by_field_name("name") or parent.child_by_field_name("left")
+        if p_name is not None:
+            return _ts_node_text(p_name, src_bytes).strip()
+    return f"fn_L{node.start_point[0] + 1}"
+
+
+def _ts_extract_callee_name(call_node: Any, src_bytes: bytes) -> str:
+    fn = call_node.child_by_field_name("function") or call_node.child_by_field_name("name")
+    if fn is None and call_node.children:
+        fn = call_node.children[0]
+    if fn is None:
+        return ""
+    raw = _ts_node_text(fn, src_bytes).strip()
+    if "." in raw:
+        raw = raw.rsplit(".", 1)[-1]
+    if "::" in raw:
+        raw = raw.rsplit("::", 1)[-1]
+    if "->" in raw:
+        raw = raw.rsplit("->", 1)[-1]
+    m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)$", raw)
+    return m.group(1) if m else ""
+
+
+def _analyze_with_tree_sitter(rel_path: str, ext: str, content: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (functions_defined, raw_calls, nested_loop_hotspots) using real Tree-sitter AST."""
+    parser = _get_ts_parser(ext)
+    if parser is None:
+        return [], [], []
+    src_bytes = content.encode("utf-8", errors="replace")
+    tree = parser.parse(src_bytes)
+    funcs: list[dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
+    hotspots: list[dict[str, Any]] = []
+
+    def walk(node: Any, cur_fn: str, loop_depth: int, fn_hotspot_recorded: set[str]) -> None:
+        ntype = node.type
+        next_fn = cur_fn
+        next_depth = loop_depth
+        if ntype in _TS_FUNC_TYPES:
+            fname = _ts_extract_func_name(node, src_bytes)
+            start_l = int(node.start_point[0]) + 1
+            end_l = int(node.end_point[0]) + 1
+            funcs.append({"name": fname, "file": rel_path, "start_line": start_l, "end_line": end_l, "ext": ext})
+            next_fn = fname
+            next_depth = 0
+        elif ntype in _TS_LOOP_TYPES:
+            next_depth = loop_depth + 1
+            if next_depth >= 2 and cur_fn and cur_fn not in fn_hotspot_recorded:
+                fn_hotspot_recorded.add(cur_fn)
+                line_no = int(node.start_point[0]) + 1
+                hotspots.append({
+                    "file": rel_path,
+                    "line": line_no,
+                    "symbol": f"{cur_fn}()",
+                    "chapter_id": "ch1",
+                    "depth": next_depth,
+                    "title": f"{cur_fn}() 存在 {next_depth} 层嵌套循环（{ext.upper()} AST · L{line_no}）",
+                    "advice": "Tree-sitter AST 检出多层嵌套循环（可能达 O(N²) 或 O(N³)）：若内层在做查找或去重，考虑第 7 章先构建 HashMap/Set 降为 O(N+M)！",
+                })
+        elif ntype in _TS_CALL_TYPES and cur_fn:
+            callee = _ts_extract_callee_name(node, src_bytes)
+            if callee and len(callee) >= 2:
+                calls.append({
+                    "caller": cur_fn,
+                    "caller_file": rel_path,
+                    "callee": callee,
+                    "line": int(node.start_point[0]) + 1,
+                })
+
+        for ch in node.children:
+            walk(ch, next_fn, next_depth, fn_hotspot_recorded)
+
+    walk(tree.root_node, "", 0, set())
+    return funcs, calls, hotspots
 
 SCAN_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".c", ".cpp", ".h", ".java", ".go", ".rs", ".sql"}
 SKIP_DIRS = {
@@ -142,8 +293,12 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
     lang_counts: dict[str, int] = {}
     total_lines = 0
     hotspots: list[dict[str, Any]] = []
+    all_defined_funcs: dict[str, list[dict[str, Any]]] = {}
+    all_raw_calls: list[dict[str, Any]] = []
+    ts_used_files = 0
 
     for rel_path, content in sorted(files.items()):
+        norm_path = rel_path.replace("\\", "/")
         lines = content.splitlines()
         total_lines += len(lines)
         ext = Path(rel_path).suffix.lower().lstrip(".") or "txt"
@@ -174,7 +329,7 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
                 ch_short, ch_title = CHAPTER_TITLES[ch_id]
 
                 anchor = {
-                    "file": rel_path.replace("\\", "/"),
+                    "file": norm_path,
                     "chapter_id": ch_id,
                     "chapter_short": ch_short,
                     "chapter_title": ch_title,
@@ -192,14 +347,56 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
                 anchors.append(anchor)
                 chapter_counts[ch_id] += 1
 
-        # Python AST bonus: detect nested loops (O(N^2) hotspot) & recursive functions (Ch5/Ch3 call stack)
-        if ext == "py":
+        # Multi-language Tree-sitter AST analysis (Python/JS/TS/TSX/C/C++/Java/Go/Rust)
+        ts_funcs, ts_calls, ts_hotspots = _analyze_with_tree_sitter(norm_path, ext, content)
+        if ts_funcs or ts_calls or ts_hotspots:
+            ts_used_files += 1
+            for fn in ts_funcs:
+                all_defined_funcs.setdefault(fn["name"], []).append(fn)
+            all_raw_calls.extend(ts_calls)
+            hotspots.extend(ts_hotspots)
+            # Detect direct self-recursion across ALL Tree-sitter languages!
+            rec_names = {c["caller"] for c in ts_calls if c["caller"] == c["callee"]}
+            for fn in ts_funcs:
+                if fn["name"] in rec_names and ("ch5", fn["start_line"] // 18) not in seen_buckets:
+                    seen_buckets.add(("ch5", fn["start_line"] // 18))
+                    anchors.append({
+                        "file": norm_path,
+                        "chapter_id": "ch5",
+                        "chapter_short": "第5章",
+                        "chapter_title": "树、二叉树与并查集",
+                        "mapping_type": "true_underlying",
+                        "symbol": f"{fn['name']}() · 递归调用栈 ({ext.upper()} AST)",
+                        "start_line": fn["start_line"],
+                        "end_line": min(len(lines), fn["end_line"]),
+                        "hit_line": fn["start_line"],
+                        "snippet": f"{fn['name']}(...)  // Tree-sitter AST 检出递归自调用",
+                        "summary": "Tree-sitter 多语言 AST 检出直接递归调用，底层依赖系统调用栈（LIFO）保存返回地址与局部变量。",
+                        "complexity": "空间复杂度至少为 O(递归最大深度)，需警惕无基线条件导致栈溢出。",
+                        "future_repair": "若输入深度不受控，可改写为显式工作栈迭代或尾递归优化。",
+                        "viz_id": "ch5",
+                    })
+                    chapter_counts["ch5"] += 1
+        elif ext == "py":
+            # Fallback to stdlib Python AST if Tree-sitter is not installed
             try:
                 tree = ast.parse(content)
                 for node in ast.walk(tree):
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        # Check direct recursion
                         fn_name = node.name
+                        all_defined_funcs.setdefault(fn_name, []).append({
+                            "name": fn_name, "file": norm_path, "start_line": node.lineno,
+                            "end_line": getattr(node, "end_lineno", node.lineno + 10), "ext": "py",
+                        })
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.Call):
+                                callee = ""
+                                if isinstance(sub.func, ast.Name):
+                                    callee = sub.func.id
+                                elif isinstance(sub.func, ast.Attribute):
+                                    callee = sub.func.attr
+                                if callee:
+                                    all_raw_calls.append({"caller": fn_name, "caller_file": norm_path, "callee": callee, "line": getattr(sub, "lineno", node.lineno)})
                         is_rec = any(
                             isinstance(sub, ast.Call)
                             and isinstance(sub.func, ast.Name)
@@ -209,7 +406,7 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
                         if is_rec and ("ch5", node.lineno // 18) not in seen_buckets:
                             seen_buckets.add(("ch5", node.lineno // 18))
                             anchors.append({
-                                "file": rel_path.replace("\\", "/"),
+                                "file": norm_path,
                                 "chapter_id": "ch5",
                                 "chapter_short": "第5章",
                                 "chapter_title": "树、二叉树与并查集",
@@ -226,7 +423,6 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
                             })
                             chapter_counts["ch5"] += 1
 
-                        # Check nested loops inside function
                         for child in ast.walk(node):
                             if isinstance(child, (ast.For, ast.While)):
                                 has_inner = any(
@@ -235,7 +431,7 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
                                 )
                                 if has_inner:
                                     hotspots.append({
-                                        "file": rel_path.replace("\\", "/"),
+                                        "file": norm_path,
                                         "line": child.lineno,
                                         "symbol": f"{fn_name}()",
                                         "chapter_id": "ch1",
@@ -245,6 +441,31 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
                                     break
             except SyntaxError:
                 pass
+
+    # Build Cross-File & Intra-Project Call Graph (top 50 deduplicated edges between defined project symbols)
+    call_graph: list[dict[str, Any]] = []
+    seen_edges: set[tuple[str, str, str, str]] = set()
+    _trivial = {"get", "set", "add", "pop", "len", "str", "int", "list", "dict", "map", "filter", "push", "find", "init", "main"}
+    for c in all_raw_calls:
+        callee = c["callee"]
+        if callee in _trivial or callee not in all_defined_funcs:
+            continue
+        targets = all_defined_funcs[callee]
+        # Prefer cross-file target if available, else same-file definition
+        target = next((t for t in targets if t["file"] != c["caller_file"]), targets[0])
+        edge_key = (c["caller_file"], c["caller"], target["file"], callee)
+        if edge_key in seen_edges:
+            continue
+        seen_edges.add(edge_key)
+        call_graph.append({
+            "caller": c["caller"],
+            "caller_file": c["caller_file"],
+            "callee": callee,
+            "callee_file": target["file"],
+            "cross_file": target["file"] != c["caller_file"],
+            "line": c["line"],
+        })
+    call_graph.sort(key=lambda e: (0 if e["cross_file"] else 1, e["caller_file"], e["line"]))
 
     # Cap total anchors nicely, keeping balanced spread across chapters
     anchors.sort(key=lambda a: (a["chapter_id"], a["file"], a["start_line"]))
@@ -259,6 +480,7 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
         anchors = kept
 
     matched_chapters = [cid for cid, cnt in chapter_counts.items() if cnt > 0]
+    engine_info = get_ast_engine_info()
     return {
         "file_count": len(files),
         "total_lines": total_lines,
@@ -266,7 +488,10 @@ def analyze_files_for_408(files: dict[str, str]) -> dict[str, Any]:
         "chapter_counts": chapter_counts,
         "matched_chapters": matched_chapters,
         "anchors": anchors,
-        "hotspots": hotspots[:15],
+        "hotspots": hotspots[:20],
+        "call_graph": call_graph[:50],
+        "ast_engine": engine_info["label"],
+        "tree_sitter_files": ts_used_files,
     }
 
 
@@ -309,30 +534,55 @@ def scan_local_directory(folder_path: str) -> tuple[str, dict[str, str]]:
     return root.name, files
 
 
-def fetch_github_repo(repo_url: str) -> tuple[str, dict[str, str], str]:
-    """Download public GitHub repo ZIP archive (main or master branch) and extract source files."""
+def fetch_github_repo(repo_url: str, github_token: str = "") -> tuple[str, dict[str, str], str]:
+    """Download public OR private (via optional PAT, never stored) GitHub repo ZIP archive."""
     m = re.search(r"github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", repo_url.strip())
     if not m:
         raise ValueError("请输入合法的 GitHub 仓库地址，例如 https://github.com/Galaxy-hub567/dio-lab-v12")
     owner, repo = m.group(1), m.group(2).removesuffix(".git")
+    token = (github_token or "").strip()
 
     ctx = ssl.create_default_context()
     raw_zip = b""
     used_branch = "main"
     last_err: Exception | None = None
-    for branch in ("main", "master"):
-        zip_url = f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}"
-        req = urllib.request.Request(zip_url, headers={"User-Agent": "Code408-Studio/2.0"})
+
+    if token:
+        # Authenticated GitHub REST zipball endpoint supports both private & default-branch repos
+        api_url = f"https://api.github.com/repos/{owner}/{repo}/zipball"
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": "Code408-Studio/4.0",
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+            },
+        )
         try:
-            with urllib.request.urlopen(req, timeout=25, context=ctx) as resp:
-                raw_zip = resp.read(15 * 1024 * 1024)  # 15 MB safety cap
-                used_branch = branch
-                break
+            with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+                raw_zip = resp.read(18 * 1024 * 1024)
+                used_branch = "default (token)"
         except Exception as exc:
             last_err = exc
 
     if not raw_zip:
-        raise RuntimeError(f"下载 GitHub 仓库失败（仅支持公开仓库）：{last_err}")
+        for branch in ("main", "master"):
+            zip_url = f"https://codeload.github.com/{owner}/{repo}/zip/refs/heads/{branch}"
+            hdrs = {"User-Agent": "Code408-Studio/4.0"}
+            if token:
+                hdrs["Authorization"] = f"Bearer {token}"
+            req = urllib.request.Request(zip_url, headers=hdrs)
+            try:
+                with urllib.request.urlopen(req, timeout=25, context=ctx) as resp:
+                    raw_zip = resp.read(15 * 1024 * 1024)
+                    used_branch = branch
+                    break
+            except Exception as exc:
+                last_err = exc
+
+    if not raw_zip:
+        hint = "（若为私有仓库，请填写 GitHub Personal Access Token）" if not token else "（请检查 Token 权限是否含 repo read）"
+        raise RuntimeError(f"下载 GitHub 仓库失败{hint}：{last_err}")
 
     files: dict[str, str] = {}
     with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
@@ -360,3 +610,105 @@ def fetch_github_repo(repo_url: str) -> tuple[str, dict[str, str], str]:
                 continue
 
     return f"{owner}/{repo}", files, f"https://github.com/{owner}/{repo} ({used_branch})"
+
+
+def analyze_git_diff(repo_dir: str, ref: str = "HEAD~1") -> dict[str, Any]:
+    """Audit incremental git diff (working changes first, else last commit) for new 408 hotspots."""
+    root = Path(repo_dir).expanduser().resolve()
+    if not (root / ".git").exists():
+        raise FileNotFoundError(f"目录不是有效 Git 仓库（缺少 .git）：{root}")
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def _run_git(args: list[str]) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=creationflags,
+        )
+        return proc.stdout if proc.returncode == 0 else ""
+
+    diff_mode = "working_tree"
+    diff_txt = _run_git(["diff", "-U0", "HEAD"])
+    if not diff_txt.strip():
+        diff_mode = f"{ref}..HEAD"
+        diff_txt = _run_git(["diff", "-U0", ref, "HEAD"])
+    if not diff_txt.strip():
+        diff_mode = "latest_commit"
+        diff_txt = _run_git(["show", "--format=", "-U0", "HEAD"])
+
+    changed_files: dict[str, list[tuple[int, str]]] = {}
+    cur_file = ""
+    cur_line = 0
+    added_total = 0
+    removed_total = 0
+
+    for raw in diff_txt.splitlines():
+        if raw.startswith("+++ b/"):
+            cur_file = raw[6:].strip()
+            continue
+        if raw.startswith("@@ "):
+            m = re.search(r"\+(\d+)", raw)
+            cur_line = int(m.group(1)) if m else 1
+            continue
+        if raw.startswith("+") and not raw.startswith("+++"):
+            added_total += 1
+            if cur_file and Path(cur_file).suffix.lower() in SCAN_EXTS:
+                changed_files.setdefault(cur_file, []).append((cur_line, raw[1:]))
+            cur_line += 1
+        elif raw.startswith("-") and not raw.startswith("---"):
+            removed_total += 1
+
+    alerts: list[dict[str, Any]] = []
+    # Run full AST analysis on touched files and keep hotspots/anchors intersecting added lines!
+    touched_contents: dict[str, str] = {}
+    for rel in list(changed_files.keys())[:25]:
+        fp = root / rel
+        if fp.is_file() and fp.stat().st_size <= MAX_FILE_BYTES:
+            try:
+                touched_contents[rel] = fp.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+    if touched_contents:
+        full_rep = analyze_files_for_408(touched_contents)
+        added_line_sets = {f: {ln for ln, _ in items} for f, items in changed_files.items()}
+        for h in full_rep.get("hotspots", []):
+            ls = added_line_sets.get(h["file"], set())
+            if any(abs(h["line"] - x) <= 15 for x in ls):
+                alerts.append({
+                    "severity": "warn",
+                    "kind": "nested_loop",
+                    "file": h["file"],
+                    "line": h["line"],
+                    "chapter_id": "ch1",
+                    "title": f"新增/修改代码涉及多层嵌套循环：{h['title']}",
+                    "advice": h["advice"],
+                })
+        for a in full_rep.get("anchors", []):
+            ls = added_line_sets.get(a["file"], set())
+            if any(a["start_line"] <= x <= a["end_line"] for x in ls):
+                alerts.append({
+                    "severity": "info",
+                    "kind": "anchor",
+                    "file": a["file"],
+                    "line": a["hit_line"],
+                    "chapter_id": a["chapter_id"],
+                    "title": f"{a['chapter_short']} · {a['symbol']}",
+                    "advice": f"{a['complexity']} 建议：{a['future_repair']}",
+                })
+
+    return {
+        "repo": str(root),
+        "diff_mode": diff_mode,
+        "changed_files": sorted(changed_files.keys()),
+        "added_lines": added_total,
+        "removed_lines": removed_total,
+        "alert_count": len(alerts),
+        "alerts": alerts[:30],
+        "ast_engine": get_ast_engine_info()["label"],
+    }

@@ -27,3 +27,5 @@ user_data/
 .netlify/
 .DS_Store
 Thumbs.db
+*.lnk
+*.tsbuildinfo

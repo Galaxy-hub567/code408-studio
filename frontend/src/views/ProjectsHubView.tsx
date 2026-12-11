@@ -1,18 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
   Code2,
   FolderGit2,
   FolderUp,
+  GitCommitHorizontal,
   Github,
   HardDrive,
+  KeyRound,
   Layers,
+  Network,
   Plus,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import type { CodeRef, ProjectItem, RuntimeMode } from '../types';
+import type { CodeRef, GitDiffResult, ProjectItem, RuntimeMode } from '../types';
 
 interface ProjectsHubViewProps {
   projects: ProjectItem[];
@@ -48,20 +51,53 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
 }) => {
   const [importTab, setImportTab] = useState<'github' | 'upload' | 'local_dir' | 'snippet'>('github');
   const [ghUrl, setGhUrl] = useState('');
-  const [localPath, setLocalPath] = useState('D:\\AntigravityProjects\\zju-psych-exam-trainer');
+  const [ghToken, setGhToken] = useState('');
+  const [localPath, setLocalPath] = useState('D:\\AntigravityProjects\\dio-408-study-lab');
   const [projName, setProjName] = useState('');
   const [snippetFile, setSnippetFile] = useState('solution.py');
   const [snippetCode, setSnippetCode] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Git Diff incremental complexity auditor
+  const [diffPath, setDiffPath] = useState('D:\\AntigravityProjects\\dio-408-study-lab');
+  const [diffRef, setDiffRef] = useState('HEAD~1');
+  const [diffBusy, setDiffBusy] = useState(false);
+  const [diffRes, setDiffRes] = useState<GitDiffResult | null>(null);
+  const [engineLabel, setEngineLabel] = useState<string>('');
+
+  useEffect(() => {
+    api
+      .getHealthInfo()
+      .then((h) => setEngineLabel(h.ast_engine?.label || ''))
+      .catch(() => {});
+  }, [runtimeMode]);
+
   const activeProj = projects.find((p) => p.id === activeProjectId) || projects[0];
+
+  const handleRunGitDiff = async () => {
+    setDiffBusy(true);
+    try {
+      const res = await api.analyzeGitDiff(diffPath, diffRef);
+      setDiffRes(res);
+      onToast(`Git 增量体检完成：变更 ${(res.changed_files || []).length} 文件，检出 ${res.alert_count || 0} 处 408 复杂度关注点`, 'ok');
+    } catch (e: any) {
+      onToast(e?.message || 'Git Diff 体检失败', 'err');
+    } finally {
+      setDiffBusy(false);
+    }
+  };
 
   const handleImport = async () => {
     setBusy(true);
     try {
       let created: ProjectItem;
       if (importTab === 'github') {
-        created = await api.importProject({ source_type: 'github', url: ghUrl, name: projName });
+        created = await api.importProject({
+          source_type: 'github',
+          url: ghUrl,
+          github_token: ghToken.trim() || undefined,
+          name: projName,
+        });
       } else if (importTab === 'local_dir') {
         created = await api.importProject({ source_type: 'local_dir', path: localPath, name: projName });
       } else {
@@ -70,6 +106,7 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
       onToast(`成功导入并剖析《${created.name}》：发现 ${created.anchor_count} 个 408 交互点！`, 'ok');
       setProjName('');
       setGhUrl('');
+      setGhToken('');
       setSnippetCode('');
       onProjectsChanged(created.id);
     } catch (e: any) {
@@ -116,7 +153,12 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
             导入任何 GitHub 公开仓库、上传本地项目目录或扫描硬盘工程，引擎将自动定位该代码库与 408 全部 8 章的精确交互行号与复杂度瓶颈。
           </p>
         </div>
-        <span className="text-xs text-[var(--text-muted)] num">当前共管理 {projects.length} 个项目</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {engineLabel && (
+            <span className="studio-chip mono text-[11px] text-[var(--action)]">{engineLabel}</span>
+          )}
+          <span className="text-xs text-[var(--text-muted)] num">当前共管理 {projects.length} 个项目</span>
+        </div>
       </div>
 
       {/* Add Project Panel */}
@@ -164,6 +206,18 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                 <button type="button" disabled={busy || !ghUrl.trim()} onClick={handleImport} className="btn-primary text-xs px-4 py-2 inline-flex items-center gap-1.5">
                   <Plus className="w-3.5 h-3.5" /> {busy ? '拉取并剖析中…' : '导入并自动匹配 408'}
                 </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-[var(--text-muted)] inline-flex items-center gap-1">
+                  <KeyRound className="w-3 h-3" /> 私有仓库 PAT（选填，仅本次内存请求，绝不落盘）：
+                </span>
+                <input
+                  type="password"
+                  value={ghToken}
+                  onChange={(e) => setGhToken(e.target.value)}
+                  placeholder="ghp_...（公开仓库留空即可）"
+                  className="px-2.5 py-1 rounded-md border border-[var(--divider)] bg-[var(--rail)] mono text-[11px] w-64"
+                />
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
                 <span>一键试玩经典开源项目：</span>
@@ -289,7 +343,12 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
           <div className="studio-panel p-5 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[var(--divider)]">
               <div>
-                <div className="text-base font-semibold text-[var(--text)]">{activeProj.name}</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-base font-semibold text-[var(--text)]">{activeProj.name}</span>
+                  {activeProj.ast_engine && (
+                    <span className="studio-chip mono text-[10.5px]">{activeProj.ast_engine}</span>
+                  )}
+                </div>
                 <div className="mono text-[11px] text-[var(--text-muted)] mt-0.5">{activeProj.source_label}</div>
               </div>
               <button
@@ -328,6 +387,34 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
                 })}
               </div>
             </div>
+
+            {/* Cross-File Call Graph */}
+            {activeProj.call_graph && activeProj.call_graph.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-[var(--text)] flex items-center gap-1.5">
+                  <Network className="w-3.5 h-3.5 text-[var(--action)]" /> Tree-sitter 跨文件函数调用图（{activeProj.call_graph.length} 条有向边）
+                </div>
+                <div className="max-h-[200px] overflow-y-auto border border-[var(--divider)] rounded-lg divide-y divide-[var(--divider)]">
+                  {activeProj.call_graph.slice(0, 24).map((edge, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => onJumpCode(activeProj.id, { file: edge.caller_file, start_line: Math.max(1, edge.line - 2), end_line: edge.line + 10 })}
+                      className="w-full text-left px-3 py-2 hover:bg-[var(--rail)] flex flex-wrap items-center justify-between gap-2 text-[11.5px] cursor-pointer"
+                    >
+                      <span className="mono text-[var(--text)]">
+                        <span className="text-[var(--text-muted)]">{edge.caller_file.split('/').pop()}:</span>
+                        <strong>{edge.caller}</strong>
+                        <span className="mx-1.5 text-[var(--action)]">→</span>
+                        <span className="text-[var(--text-muted)]">{edge.target_file.split('/').pop()}:</span>
+                        <strong className="text-[var(--action)]">{edge.callee}()</strong>
+                      </span>
+                      <span className="mono text-[10.5px] text-[var(--text-muted)]">L{edge.line}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Detected Complexity Hotspots */}
             {activeProj.hotspots && activeProj.hotspots.length > 0 && (
@@ -385,6 +472,73 @@ export const ProjectsHubView: React.FC<ProjectsHubViewProps> = ({
           </div>
         )}
       </div>
+      {/* Git Diff Incremental Complexity Auditor */}
+      <section className="studio-panel p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-semibold text-[var(--text)] flex items-center gap-1.5">
+              <GitCommitHorizontal className="w-4 h-4 text-[var(--action)]" /> Git 增量提交 408 复杂度体检 (`git diff`)
+            </div>
+            <div className="text-xs text-[var(--text-muted)] mt-0.5">
+              自动扫描最近一次或多次提交中新增的嵌套循环、线性头删 `pop(0)`、无索引 `LIKE &apos;%...&apos;` 与 `SELECT *`，提交前把性能坑扼杀在摇篮里。
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <input
+            value={diffPath}
+            onChange={(e) => setDiffPath(e.target.value)}
+            placeholder="本地 Git 仓库路径，如 D:\AntigravityProjects\dio-408-study-lab"
+            className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg border border-[var(--divider)] bg-[var(--rail)] mono text-xs"
+          />
+          <select
+            value={diffRef}
+            onChange={(e) => setDiffRef(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg border border-[var(--divider)] bg-[var(--surface)] mono text-xs"
+          >
+            <option value="HEAD~1">对比 HEAD~1（最近 1 次提交）</option>
+            <option value="HEAD~3">对比 HEAD~3（最近 3 次提交）</option>
+            <option value="HEAD~5">对比 HEAD~5（最近 5 次提交）</option>
+            <option value="HEAD">对比工作区未提交修改</option>
+          </select>
+          <button type="button" disabled={diffBusy} onClick={handleRunGitDiff} className="btn-primary text-xs px-4 py-1.5">
+            {diffBusy ? '分析 Diff 中…' : '执行增量体检'}
+          </button>
+        </div>
+
+        {diffRes && (
+          <div className="pt-2 space-y-2 animate-rise">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <span className="studio-chip num">变更文件 {(diffRes.changed_files || []).length}</span>
+              <span className="studio-chip text-[var(--success)] num">+{diffRes.added_lines || 0} 行</span>
+              <span className="studio-chip text-[var(--error)] num">-{diffRes.removed_lines || 0} 行</span>
+              <span className="studio-chip text-[var(--attention)] num">408 复杂度提醒 {diffRes.alert_count || 0} 处</span>
+              {diffRes.ast_engine && <span className="studio-chip mono text-[10.5px]">{diffRes.ast_engine}</span>}
+            </div>
+            {(diffRes.alerts || []).length === 0 ? (
+              <div className="p-3 rounded-lg bg-[var(--success-bg)] text-[var(--success)] text-xs">
+                ✓ 本次变更未发现明显的高复杂度反模式（嵌套循环 / 队头搬移 / 前导通配符扫描）。
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[260px] overflow-y-auto">
+                {(diffRes.alerts || []).slice(0, 30).map((al, j) => (
+                  <div key={j} className="p-3 rounded-lg border border-[var(--divider)] bg-[var(--rail)] space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--attention)]">
+                        [{(al.chapter_id || 'ch1').toUpperCase()}] {al.title}
+                      </span>
+                      <span className="mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                        {al.file}:L{al.line}
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-secondary)] leading-relaxed">{al.advice}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

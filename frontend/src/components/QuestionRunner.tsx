@@ -18,6 +18,8 @@ interface QuestionRunnerProps {
   question: SafeQuestion;
   mode: string;
   glossary: GlossaryTerm[];
+  fsrsPreview?: Record<string, string>;
+  onFsrsRate?: (rating: 1 | 2 | 3 | 4) => Promise<void> | void;
   onAnswered: () => void;
   onNext: () => void;
   onJumpCode?: (ref: CodeRef) => void;
@@ -30,6 +32,8 @@ export const QuestionRunner: React.FC<QuestionRunnerProps> = ({
   question,
   mode,
   glossary,
+  fsrsPreview,
+  onFsrsRate,
   onAnswered,
   onNext,
   onJumpCode,
@@ -46,6 +50,8 @@ export const QuestionRunner: React.FC<QuestionRunnerProps> = ({
   const [checkedRubric, setCheckedRubric] = useState<number[]>([]);
   const [selfGraded, setSelfGraded] = useState(false);
 
+  const [fsrsRated, setFsrsRated] = useState<number | null>(null);
+
   useEffect(() => {
     setSelectedIdx(null);
     setShortText('');
@@ -54,26 +60,49 @@ export const QuestionRunner: React.FC<QuestionRunnerProps> = ({
     setResult(null);
     setCheckedRubric([]);
     setSelfGraded(false);
+    setFsrsRated(null);
   }, [question.id]);
 
   useEffect(() => {
-    if (result || question.type !== 'choice') return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (['1', '2', '3', '4'].includes(e.key)) {
-        const idx = Number(e.key) - 1;
-        if (question.options && idx < question.options.length) {
-          setSelectedIdx(idx);
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (!result) {
+        if (k === 'h' && question.hint_l1 && !question.is_blind) {
+          e.preventDefault();
+          setShowHint((v) => !v);
+          return;
         }
-      } else if (e.key === 'Enter' && selectedIdx !== null) {
-        e.preventDefault();
-        handleSubmit();
+        if (question.type === 'choice') {
+          if (['1', '2', '3', '4'].includes(e.key)) {
+            const idx = Number(e.key) - 1;
+            if (question.options && idx < question.options.length) {
+              setSelectedIdx(idx);
+            }
+          } else if (e.key === 'Enter' && selectedIdx !== null) {
+            e.preventDefault();
+            handleSubmit();
+          }
+        }
+      } else {
+        if (onFsrsRate && fsrsRated === null && ['1', '2', '3', '4'].includes(e.key)) {
+          e.preventDefault();
+          const rating = Number(e.key) as 1 | 2 | 3 | 4;
+          setFsrsRated(rating);
+          onFsrsRate(rating);
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          onNext();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result, question, selectedIdx]);
+  }, [result, question, selectedIdx, onFsrsRate, fsrsRated]);
 
   const handleSubmit = async () => {
     if (submitting || result) return;
@@ -310,7 +339,7 @@ export const QuestionRunner: React.FC<QuestionRunnerProps> = ({
             {submitting ? '判分中…' : '提交作答'}
           </button>
           <span className="text-[11px] text-[var(--text-muted)]">
-            {question.type === 'choice' ? '快捷键：数字 1–4 选选项，Enter 提交' : '快捷键：Ctrl + Enter 提交核对'}
+            {question.type === 'choice' ? '快捷键：1–4 选选项 · H 提示 · Enter 提交/下一题' : '快捷键：H 提示 · Ctrl + Enter 提交核对'}
           </span>
         </div>
       )}
@@ -387,6 +416,42 @@ export const QuestionRunner: React.FC<QuestionRunnerProps> = ({
                     ✓ 自评已存档并更新学习进度！
                   </div>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* FSRS-4.5 Spaced Repetition Rating Bar */}
+          {onFsrsRate && (
+            <div className="p-3.5 rounded-xl bg-[var(--rail)] border border-[var(--divider)] space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-[var(--text)]">FSRS-4.5 记忆评分（按键盘 1–4 快捷排程）</span>
+                {fsrsRated !== null && <span className="text-[var(--success)] font-medium">✓ 已写入复习排程</span>}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    [1, '1 · 忘了', 'border-[var(--error)]/40 text-[var(--error)] hover:bg-[var(--error-bg)]'],
+                    [2, '2 · 困难', 'border-[var(--attention)]/40 text-[var(--attention)] hover:bg-[var(--attention-bg)]'],
+                    [3, '3 · 良好', 'border-[var(--action)]/40 text-[var(--action)] hover:bg-[var(--action-subtle)]'],
+                    [4, '4 · 秒杀', 'border-[var(--success)]/40 text-[var(--success)] hover:bg-[var(--success-bg)]'],
+                  ] as const
+                ).map(([r, lbl, cls]) => (
+                  <button
+                    key={r}
+                    type="button"
+                    disabled={fsrsRated !== null}
+                    onClick={() => {
+                      setFsrsRated(r);
+                      onFsrsRate(r);
+                    }}
+                    className={`px-3 py-2 rounded-xl border bg-[var(--surface)] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      fsrsRated === r ? 'ring-2 ring-[var(--action)]' : ''
+                    } ${cls}`}
+                  >
+                    <div>{lbl}</div>
+                    <div className="text-[10.5px] opacity-80 mt-0.5 num">{fsrsPreview?.[String(r)] || '自动计算'}</div>
+                  </button>
+                ))}
               </div>
             </div>
           )}

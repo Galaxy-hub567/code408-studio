@@ -10,6 +10,9 @@
  */
 import type {
   AiProvider,
+  AiSessionDetail,
+  AiSessionMessage,
+  AiSessionSummary,
   AiStatus,
   BenchmarkResult,
   ChapterData,
@@ -19,13 +22,19 @@ import type {
   EvolutionData,
   ExamPaper,
   ExplainSqlResult,
+  FsrsDueResponse,
+  FsrsReviewResult,
+  GitDiffResult,
   GlossaryTerm,
+  OjProblem,
+  OjRunResult,
   OverviewData,
   ProjectItem,
   RuntimeMode,
   SafeQuestion,
   SqlPreset,
   SubmitResult,
+  UpdateCheckResult,
   WrongItem,
 } from './types';
 import { analyzeFilesClientSide, fetchPublicGitHubRepoClient } from './utils/clientAnalyzer';
@@ -69,6 +78,22 @@ export function saveStoredAiPrefs(p: StoredAiPrefs) {
   } catch {}
 }
 
+interface ClientFsrsCard {
+  question_id: string;
+  chapter_id: string;
+  state: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  due_at: string;
+  last_review_at: string | null;
+}
+
+interface ClientAiSession extends AiSessionSummary {
+  messages: AiSessionMessage[];
+}
+
 interface ClientStoreState {
   attempts: Array<{ id: number; question_id: string; chapter_id: string; is_blind: boolean; is_correct: boolean; day_key: string }>;
   wrongs: Record<string, { question_id: string; chapter_id: string; status: 'pending' | 'resolved'; wrong_count: number; last_wrong_at: string; resolved_at: string | null }>;
@@ -76,16 +101,76 @@ interface ClientStoreState {
   roadmap: Record<string, boolean>;
   customProjects: Array<ProjectItem & { files: Record<string, string> }>;
   customQuestions: Array<any>;
+  fsrsCards?: Record<string, ClientFsrsCard>;
+  aiSessions?: Record<string, ClientAiSession>;
   labRuns: number;
 }
 
 function loadClientState(): ClientStoreState {
-  const empty: ClientStoreState = { attempts: [], wrongs: {}, notes: {}, roadmap: {}, customProjects: [], customQuestions: [], labRuns: 0 };
+  const empty: ClientStoreState = { attempts: [], wrongs: {}, notes: {}, roadmap: {}, customProjects: [], customQuestions: [], fsrsCards: {}, aiSessions: {}, labRuns: 0 };
   try {
     const raw = localStorage.getItem(LS_STATE_KEY);
     if (raw) return { ...empty, ...JSON.parse(raw) };
   } catch {}
   return empty;
+}
+
+function formatFsrsInterval(days: number): string {
+  if (days < 1 / 24) return `${Math.max(1, Math.round(days * 24 * 60))} 分钟后`;
+  if (days < 1) return `${Math.max(1, Math.round(days * 24))} 小时后`;
+  if (days < 30) return `${Math.round(days)} 天后`;
+  return `${(days / 30).toFixed(1)} 个月后`;
+}
+
+function computeLocalFsrsNext(card: ClientFsrsCard | null, rating: number): { state: number; stability: number; difficulty: number; reps: number; lapses: number; interval_days: number; due_at: string } {
+  const now = Date.now();
+  const prevS = card?.stability || 0;
+  const prevD = card?.difficulty || 5.0;
+  const reps = (card?.reps || 0) + 1;
+  let lapses = card?.lapses || 0;
+  let s = prevS;
+  let d = prevD;
+  let state = 2;
+  let intervalDays = 1;
+
+  if (!card || card.reps === 0) {
+    const initS: Record<number, number> = { 1: 0.4, 2: 0.9, 3: 2.6, 4: 5.8 };
+    const initD: Record<number, number> = { 1: 7.2, 2: 6.1, 3: 5.0, 4: 3.6 };
+    s = initS[rating] || 2.6;
+    d = initD[rating] || 5.0;
+    if (rating === 1) {
+      state = 1;
+      intervalDays = 10 / 1440;
+      lapses += 1;
+    } else if (rating === 2) {
+      state = 1;
+      intervalDays = 0.5;
+    } else {
+      intervalDays = Math.max(1, Math.round(s));
+    }
+  } else if (rating === 1) {
+    lapses += 1;
+    state = 3;
+    s = Math.max(0.4, Number((prevS * 0.35).toFixed(3)));
+    d = Math.min(10, Number((prevD + 0.85).toFixed(3)));
+    intervalDays = 10 / 1440;
+  } else {
+    const mult = rating === 2 ? 1.25 : rating === 3 ? 2.15 : 2.95;
+    d = Math.min(10, Math.max(1, Number((prevD + (3 - rating) * 0.45).toFixed(3))));
+    s = Math.min(365, Math.max(0.5, Number((Math.max(prevS, 0.8) * mult * (1.25 - d * 0.04)).toFixed(3))));
+    intervalDays = Math.max(1, Math.round(s));
+  }
+  const dueIso = new Date(now + intervalDays * 86400_000).toISOString();
+  return { state, stability: s, difficulty: d, reps, lapses, interval_days: intervalDays, due_at: dueIso };
+}
+
+function previewLocalFsrs(card: ClientFsrsCard | null): Record<string, string> {
+  return {
+    '1': formatFsrsInterval(computeLocalFsrsNext(card, 1).interval_days),
+    '2': formatFsrsInterval(computeLocalFsrsNext(card, 2).interval_days),
+    '3': formatFsrsInterval(computeLocalFsrsNext(card, 3).interval_days),
+    '4': formatFsrsInterval(computeLocalFsrsNext(card, 4).interval_days),
+  };
 }
 
 function saveClientState(st: ClientStoreState) {
@@ -228,8 +313,20 @@ export const api = {
   },
 
   async streamAiChat(
-    payload: { message: string; context: string; provider: AiProvider; model: string; interaction_id?: string; api_key?: string; base_url?: string },
-    onEvent: (ev: { type: string; message?: string; text?: string; reply?: string; interaction_id?: string; provider?: string; model?: string; reasoning?: string; elapsed_sec?: number; error?: string }) => void,
+    payload: {
+      message: string;
+      context: string;
+      provider: AiProvider;
+      model: string;
+      interaction_id?: string;
+      api_key?: string;
+      base_url?: string;
+      session_id?: string;
+      project_id?: string;
+      chapter_id?: string;
+      mentioned_files?: string[];
+    },
+    onEvent: (ev: { type: string; message?: string; text?: string; reply?: string; interaction_id?: string; session_id?: string; provider?: string; model?: string; reasoning?: string; elapsed_sec?: number; error?: string }) => void,
     signal?: AbortSignal
   ): Promise<void> {
     const { mode, apiBase } = await detectRuntime();
@@ -266,11 +363,24 @@ export const api = {
       return;
     }
 
-    // Cloud standalone direct browser call (OpenAI-compatible or Gemini BYOK)
+    // In cloud standalone, inject @mentioned files directly from static/custom project snapshot
+    let enrichedCtx = payload.context || '';
+    if (payload.mentioned_files && payload.mentioned_files.length > 0) {
+      const blocks: string[] = [];
+      for (const fp of payload.mentioned_files.slice(0, 4)) {
+        try {
+          const f = await api.getCodeFile(fp, 1, 140, payload.project_id || 'dio-lab');
+          blocks.push(`--- @${fp} (前 ${f.lines.length} 行) ---\n${f.lines.map((l) => `${l.num}: ${l.text}`).join('\n')}`);
+        } catch {}
+      }
+      if (blocks.length) enrichedCtx = `${enrichedCtx}\n\n【用户 @ 引用的真实源码文件】\n${blocks.join('\n\n')}`;
+    }
+
+    // Cloud standalone direct browser call (OpenAI-compatible SSE streaming or Gemini BYOK)
     const t0 = performance.now();
     if (payload.provider === 'gemini') {
       if (!payload.api_key) {
-        onEvent({ type: 'error', error: '请先在 AI 设置里填入 Gemini API Key，或在本机运行 start_study_lab.bat 开启 ChatGPT 订阅直连！' });
+        onEvent({ type: 'error', error: '请先在 AI 设置里填入 Gemini API Key，或在本机运行桌面版 / start_study_lab.bat 开启 ChatGPT 订阅直连！' });
         return;
       }
       onEvent({ type: 'status', message: `正在直连 Google Gemini (${payload.model})…` });
@@ -280,7 +390,7 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
         signal,
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: `你是 Code408 Studio 408 数据结构 × 项目源码导师，善用 Mermaid flowchart、Markdown 表格与 KaTeX 公式。\n\n【上下文】\n${payload.context.slice(0, 9000)}\n\n【提问】\n${payload.message}` }] }],
+          contents: [{ role: 'user', parts: [{ text: `你是 Code408 Studio 408 数据结构 × 项目源码导师，善用 Mermaid flowchart、Markdown 表格与 KaTeX 公式。\n\n【上下文】\n${enrichedCtx.slice(0, 11000)}\n\n【提问】\n${payload.message}` }] }],
         }),
       });
       const j = await res.json();
@@ -296,15 +406,15 @@ export const api = {
     if (payload.provider === 'chatgpt_sub' || payload.provider === 'auto') {
       onEvent({
         type: 'error',
-        error: '当前网页处于纯云端模式，尚未检测到本机 GPT-5 订阅桥接服务。请在电脑双击运行 `D:\\AntigravityProjects\\dio-408-study-lab\\start_study_lab.bat` 后点顶部刷新，即可零 API 费直连你的 ChatGPT Plus/Pro 订阅；或在设置中切至 OpenAI / DeepSeek / Gemini API Key 模式！',
+        error: '当前网页处于纯云端模式，尚未检测到本机 GPT-5 订阅桥接服务。请在桌面打开 Code408 Studio 桌面软件（托盘常驻桥接）或运行 `start_study_lab.bat` 后点刷新，即可零 API 费直连你的 ChatGPT Plus/Pro 订阅；或在设置中切至 OpenAI / DeepSeek / Gemini API Key 模式！',
       });
       return;
     }
 
-    // OpenAI-compatible direct fetch
+    // OpenAI-compatible true SSE streaming fetch
     const root = (payload.base_url || 'https://api.openai.com/v1').replace(/\/+$/, '');
     const ep = root.endsWith('/chat/completions') ? root : root.endsWith('/v1') ? `${root}/chat/completions` : `${root}/v1/chat/completions`;
-    onEvent({ type: 'status', message: `正在直连 ${payload.model}…` });
+    onEvent({ type: 'status', message: `正在流式直连 ${payload.model}…` });
     const res = await fetch(ep, {
       method: 'POST',
       signal,
@@ -314,17 +424,54 @@ export const api = {
       },
       body: JSON.stringify({
         model: payload.model || 'gpt-4o-mini',
+        stream: true,
         messages: [
           { role: 'system', content: '你是 Code408 Studio 408 数据结构 × 工程源码导师。请善用规范 Mermaid 矢量流程图、Markdown 对比表与 KaTeX 数学公式。' },
-          { role: 'user', content: `【上下文】\n${payload.context.slice(0, 9000)}\n\n【提问】\n${payload.message}` },
+          { role: 'user', content: `【上下文】\n${enrichedCtx.slice(0, 11000)}\n\n【提问】\n${payload.message}` },
         ],
       }),
     });
-    const j = await res.json();
     if (!res.ok) {
-      onEvent({ type: 'error', error: j?.error?.message || `HTTP ${res.status}` });
+      const txt = await res.text();
+      onEvent({ type: 'error', error: txt || `HTTP ${res.status}` });
       return;
     }
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('text/event-stream') && res.body) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder('utf-8');
+      let buf = '';
+      let acc = '';
+      let reasoning = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const rawLine of lines) {
+          const ln = rawLine.trim();
+          if (!ln.startsWith('data:')) continue;
+          const body = ln.slice(5).trim();
+          if (body === '[DONE]') continue;
+          try {
+            const obj = JSON.parse(body);
+            const delta = obj?.choices?.[0]?.delta;
+            if (delta?.reasoning_content) {
+              reasoning += delta.reasoning_content;
+              onEvent({ type: 'reasoning', text: delta.reasoning_content });
+            }
+            if (delta?.content) {
+              acc += delta.content;
+              onEvent({ type: 'delta', text: delta.content });
+            }
+          } catch {}
+        }
+      }
+      onEvent({ type: 'done', reply: acc || '（无输出）', reasoning: reasoning || undefined, provider: 'openai_compat', model: payload.model, elapsed_sec: Number(((performance.now() - t0) / 1000).toFixed(2)) });
+      return;
+    }
+    const j = await res.json();
     const reply = j?.choices?.[0]?.message?.content || '（无输出）';
     onEvent({ type: 'done', reply, provider: 'openai_compat', model: payload.model, elapsed_sec: Number(((performance.now() - t0) / 1000).toFixed(2)) });
   },
@@ -458,7 +605,7 @@ export const api = {
     return { projects: [dio, ...st.customProjects] };
   },
 
-  async importProject(payload: { source_type: 'github' | 'local_dir' | 'upload' | 'snippet'; url?: string; path?: string; name?: string; files?: Array<{ path: string; content: string }>; code?: string; filename?: string }): Promise<ProjectItem> {
+  async importProject(payload: { source_type: 'github' | 'local_dir' | 'upload' | 'snippet'; url?: string; github_token?: string; path?: string; name?: string; files?: Array<{ path: string; content: string }>; code?: string; filename?: string }): Promise<ProjectItem> {
     const { mode } = await detectRuntime();
     if (mode !== 'cloud_standalone') {
       return backendReq<ProjectItem>('/api/projects/import', { method: 'POST', body: JSON.stringify(payload) });
@@ -832,5 +979,365 @@ export const api = {
     st.roadmap[item_id] = done;
     saveClientState(st);
     return { ok: true, item_id, done };
+  },
+
+  // ── v4.0 FSRS-4.5 Spaced Repetition ──
+  async getFsrsDue(chapter = 'all'): Promise<FsrsDueResponse> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      const raw = await backendReq<any>(`/api/fsrs/due?chapter=${encodeURIComponent(chapter)}`);
+      const rawPrev = raw.interval_preview || {};
+      const normPreview: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawPrev)) {
+        normPreview[k] = typeof v === 'string' ? v : (v as any)?.label || String(v);
+      }
+      const c = raw.card || {};
+      const q = raw.question || null;
+      return {
+        due_count: Number(raw.due_now ?? raw.due_count ?? 0),
+        new_count: q && Number(c.reps || 0) === 0 ? 1 : Number(raw.new_count ?? 0),
+        total_cards: Number(raw.scheduled_total ?? raw.total_cards ?? 0),
+        items: q
+          ? [
+              {
+                question_id: q.id,
+                chapter_id: q.chapter_id,
+                due_at: c.due_at || new Date().toISOString(),
+                state: typeof c.state === 'number' ? c.state : c.state === 'new' ? 0 : 2,
+                stability: Number(c.stability || 0),
+                difficulty: Number(c.difficulty || 5),
+                reps: Number(c.reps || 0),
+                lapses: Number(c.lapses || 0),
+                retrievability: Number(c.retrievability ?? 0.9),
+                preview: normPreview,
+                question: q,
+              },
+            ]
+          : [],
+      };
+    }
+    const b = await ensureStaticBundle();
+    const st = loadClientState();
+    const cards = st.fsrsCards || {};
+    const nowMs = Date.now();
+    const pool = allStaticQuestions(b, st).filter((q) => !q.is_blind && (chapter === 'all' || q.chapter_id === chapter));
+    const dueItems: FsrsDueResponse['items'] = [];
+    const newItems: FsrsDueResponse['items'] = [];
+    for (const q of pool) {
+      const c = cards[q.id];
+      if (c) {
+        if (new Date(c.due_at).getTime() <= nowMs) {
+          dueItems.push({
+            question_id: q.id,
+            chapter_id: q.chapter_id,
+            due_at: c.due_at,
+            state: c.state,
+            stability: c.stability,
+            difficulty: c.difficulty,
+            reps: c.reps,
+            lapses: c.lapses,
+            retrievability: 0.72,
+            preview: previewLocalFsrs(c),
+            question: sanitizeQ(q, false),
+          });
+        }
+      } else {
+        newItems.push({
+          question_id: q.id,
+          chapter_id: q.chapter_id,
+          due_at: new Date().toISOString(),
+          state: 0,
+          stability: 0,
+          difficulty: 5.0,
+          reps: 0,
+          lapses: 0,
+          retrievability: 1.0,
+          preview: previewLocalFsrs(null),
+          question: sanitizeQ(q, false),
+        });
+      }
+    }
+    return {
+      due_count: dueItems.length,
+      new_count: newItems.length,
+      total_cards: Object.keys(cards).length,
+      items: [...dueItems.slice(0, 20), ...newItems.slice(0, 12)],
+    };
+  },
+
+  async reviewFsrs(question_id: string, rating: 1 | 2 | 3 | 4): Promise<FsrsReviewResult> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      const raw = await backendReq<any>('/api/fsrs/review', { method: 'POST', body: JSON.stringify({ question_id, rating }) });
+      const c = raw.card || raw;
+      const days = Number(c.scheduled_days ?? raw.interval_days ?? 1);
+      return {
+        ok: true,
+        question_id,
+        rating,
+        state: typeof c.state === 'number' ? c.state : 2,
+        stability: Number(c.stability ?? 1),
+        difficulty: Number(c.difficulty ?? 5),
+        reps: Number(c.reps ?? 1),
+        lapses: Number(c.lapses ?? 0),
+        interval_days: days,
+        interval_label: raw.interval_label || formatFsrsInterval(days),
+        due_at: c.due_at || new Date().toISOString(),
+        preview: raw.interval_preview || {},
+      };
+    }
+    const b = await ensureStaticBundle();
+    const st = loadClientState();
+    const q = allStaticQuestions(b, st).find((x) => x.id === question_id);
+    const cards = (st.fsrsCards ||= {});
+    const prev = cards[question_id] || null;
+    const nxt = computeLocalFsrsNext(prev, rating);
+    const updated: ClientFsrsCard = {
+      question_id,
+      chapter_id: q?.chapter_id || prev?.chapter_id || 'ch1',
+      state: nxt.state,
+      stability: nxt.stability,
+      difficulty: nxt.difficulty,
+      reps: nxt.reps,
+      lapses: nxt.lapses,
+      due_at: nxt.due_at,
+      last_review_at: new Date().toISOString(),
+    };
+    cards[question_id] = updated;
+    saveClientState(st);
+    return {
+      ok: true,
+      question_id,
+      rating,
+      state: nxt.state,
+      stability: nxt.stability,
+      difficulty: nxt.difficulty,
+      reps: nxt.reps,
+      lapses: nxt.lapses,
+      interval_days: nxt.interval_days,
+      interval_label: formatFsrsInterval(nxt.interval_days),
+      due_at: nxt.due_at,
+      preview: previewLocalFsrs(updated),
+    };
+  },
+
+  // ── v4.0 408 Coding OJ Sandbox & GPT-5 15-pt Grader ──
+  async listOjProblems(): Promise<{ problems: OjProblem[]; recent_submissions: any[] }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<{ problems: OjProblem[]; recent_submissions: any[] }>('/api/oj/problems');
+    }
+    const b = await ensureStaticBundle();
+    return { problems: b.oj_problems || [], recent_submissions: [] };
+  },
+
+  async runOj(problem_id: string, code: string): Promise<OjRunResult> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<OjRunResult>('/api/oj/run', { method: 'POST', body: JSON.stringify({ problem_id, code }) });
+    }
+    throw new Error('408 算法大题 Python 沙箱评测需要本机引擎：双击桌面的 Code408 Studio 桌面软件或 start_study_lab.bat 即可自动接通真沙箱评测！');
+  },
+
+  async gradeOjWithAi(payload: {
+    problem_id: string;
+    code: string;
+    run_result?: OjRunResult | null;
+    provider: AiProvider;
+    model: string;
+    api_key?: string;
+    base_url?: string;
+  }): Promise<{ ok: boolean; reply: string; provider: string; model: string }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<{ ok: boolean; reply: string; provider: string; model: string }>('/api/oj/grade', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    }
+    throw new Error('AI 15 分采分点判卷需连接本机 GPT-5 桥接服务（或复制代码到右侧 Ask GPT-5 抽屉直接判卷）。');
+  },
+
+  // ── v4.0 Persistent Multi-Session AI Chat History ──
+  async listAiSessions(projectId = ''): Promise<{ sessions: AiSessionSummary[] }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<{ sessions: AiSessionSummary[] }>(`/api/ai/sessions?project=${encodeURIComponent(projectId)}`);
+    }
+    const st = loadClientState();
+    const list = Object.values(st.aiSessions || {})
+      .filter((s) => !projectId || s.project_id === projectId)
+      .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+      .map(({ messages: _m, ...rest }) => rest);
+    return { sessions: list };
+  },
+
+  async getAiSession(sessionId: string): Promise<AiSessionDetail> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<AiSessionDetail>(`/api/ai/sessions/${encodeURIComponent(sessionId)}`);
+    }
+    const st = loadClientState();
+    const s = st.aiSessions?.[sessionId];
+    if (!s) throw new Error('会话不存在');
+    const { messages, ...summary } = s;
+    return { session: summary, messages: messages || [] };
+  },
+
+  async upsertAiSession(payload: {
+    id?: string;
+    title: string;
+    project_id: string;
+    chapter_id: string;
+    provider?: string;
+    model?: string;
+    messages?: AiSessionMessage[];
+  }): Promise<{ ok: boolean; session_id: string }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<{ ok: boolean; session_id: string }>('/api/ai/sessions', { method: 'POST', body: JSON.stringify(payload) });
+    }
+    const st = loadClientState();
+    const map = (st.aiSessions ||= {});
+    const sid = payload.id || `sess-${Date.now().toString(36)}`;
+    const nowIso = new Date().toISOString();
+    const prev = map[sid];
+    const msgs = payload.messages ?? prev?.messages ?? [];
+    map[sid] = {
+      id: sid,
+      title: payload.title || prev?.title || '新对话',
+      project_id: payload.project_id || 'dio-lab',
+      chapter_id: payload.chapter_id || 'ch1',
+      provider: payload.provider || prev?.provider || '',
+      model: payload.model || prev?.model || '',
+      message_count: msgs.length,
+      created_at: prev?.created_at || nowIso,
+      updated_at: nowIso,
+      messages: msgs,
+    };
+    saveClientState(st);
+    return { ok: true, session_id: sid };
+  },
+
+  async deleteAiSession(sessionId: string): Promise<{ ok: boolean }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<{ ok: boolean }>(`/api/ai/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    }
+    const st = loadClientState();
+    if (st.aiSessions) delete st.aiSessions[sessionId];
+    saveClientState(st);
+    return { ok: true };
+  },
+
+  // ── v4.0 Git Diff Incremental Complexity Auditor ──
+  async analyzeGitDiff(path: string, ref = 'HEAD~1'): Promise<GitDiffResult> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<GitDiffResult>('/api/projects/git-diff', { method: 'POST', body: JSON.stringify({ path, ref }) });
+    }
+    throw new Error('本地 Git 增量复杂度体检需要运行本机服务或 Code408 Studio 桌面软件。');
+  },
+
+  // ── v4.0 Full JSON Backup Export / Import (Cross-Mode) ──
+  async exportFullBackup(): Promise<any> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<any>('/api/backup/export');
+    }
+    const st = loadClientState();
+    return {
+      format: 'code408-studio-backup',
+      version: '4.0.0',
+      exported_at: new Date().toISOString(),
+      source: 'cloud_standalone',
+      data: {
+        notes: Object.values(st.notes || {}),
+        roadmap: Object.entries(st.roadmap || {}).map(([item_id, done]) => ({ item_id, done: done ? 1 : 0 })),
+        wrongs: Object.values(st.wrongs || {}),
+        fsrs_cards: Object.values(st.fsrsCards || {}),
+        ai_sessions: Object.values(st.aiSessions || {}).map(({ messages: _m, ...s }) => s),
+        ai_messages: Object.values(st.aiSessions || {}).flatMap((s) => (s.messages || []).map((m) => ({ ...m, session_id: s.id }))),
+        custom_questions: st.customQuestions || [],
+      },
+    };
+  },
+
+  async importFullBackup(backup: any): Promise<{ ok: boolean; imported: Record<string, number> }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<{ ok: boolean; imported: Record<string, number> }>('/api/backup/import', {
+        method: 'POST',
+        body: JSON.stringify(backup),
+      });
+    }
+    const data = backup?.data || backup || {};
+    const st = loadClientState();
+    const counts: Record<string, number> = { notes: 0, roadmap: 0, wrongs: 0, fsrs_cards: 0, ai_sessions: 0 };
+    for (const n of data.notes || []) {
+      if (n?.chapter_id) {
+        st.notes[n.chapter_id] = { ...st.notes[n.chapter_id], ...n };
+        counts.notes++;
+      }
+    }
+    for (const r of data.roadmap || []) {
+      if (r?.item_id) {
+        st.roadmap[r.item_id] = Boolean(r.done);
+        counts.roadmap++;
+      }
+    }
+    for (const w of data.wrongs || []) {
+      if (w?.question_id) {
+        st.wrongs[w.question_id] = w;
+        counts.wrongs++;
+      }
+    }
+    const fMap = (st.fsrsCards ||= {});
+    for (const c of data.fsrs_cards || []) {
+      if (c?.question_id) {
+        fMap[c.question_id] = c;
+        counts.fsrs_cards++;
+      }
+    }
+    const sMap = (st.aiSessions ||= {});
+    for (const s of data.ai_sessions || []) {
+      if (s?.id) {
+        const msgs = (data.ai_messages || []).filter((m: any) => m.session_id === s.id);
+        sMap[s.id] = { ...s, messages: msgs };
+        counts.ai_sessions++;
+      }
+    }
+    saveClientState(st);
+    return { ok: true, imported: counts };
+  },
+
+  async getHealthInfo(): Promise<{ ok: boolean; version?: string; ast_engine?: { tree_sitter_enabled: boolean; languages: string[]; label: string } }> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<any>('/api/health');
+    }
+    return { ok: true, version: '4.0.0', ast_engine: { tree_sitter_enabled: false, languages: [], label: '浏览器轻量静态分析（启动桌面版解锁 Tree-sitter 14 后缀真 AST）' } };
+  },
+
+  async checkGithubUpdate(): Promise<UpdateCheckResult> {
+    const { mode } = await detectRuntime();
+    if (mode !== 'cloud_standalone') {
+      return backendReq<UpdateCheckResult>('/api/desktop/check-update');
+    }
+    try {
+      const r = await fetch('https://api.github.com/repos/Galaxy-hub567/code408-studio/releases/latest');
+      if (!r.ok) return { current_version: '4.0.0', has_update: false, latest_version: '4.0.0', release_url: 'https://github.com/Galaxy-hub567/code408-studio/releases' };
+      const j = await r.json();
+      const latest = String(j.tag_name || '4.0.0').replace(/^v/, '');
+      return {
+        current_version: '4.0.0',
+        latest_version: latest,
+        has_update: latest !== '4.0.0',
+        release_url: j.html_url || 'https://github.com/Galaxy-hub567/code408-studio/releases',
+        notes: j.body || '',
+      };
+    } catch {
+      return { current_version: '4.0.0', has_update: false, latest_version: '4.0.0', release_url: 'https://github.com/Galaxy-hub567/code408-studio/releases' };
+    }
   },
 };

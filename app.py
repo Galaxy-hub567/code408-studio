@@ -40,7 +40,12 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 import ai_client  # noqa: E402
+import fsrs_engine  # noqa: E402
+import oj_runner  # noqa: E402
 import project_analyzer  # noqa: E402
+
+APP_VERSION = "4.0.0"
+GITHUB_REPO_SLUG = "Galaxy-hub567/code408-studio"
 
 DATA_DIR = BASE_DIR / "data"
 FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
@@ -305,8 +310,59 @@ class StudyLabStore:
                     payload_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS fsrs_cards (
+                    question_id TEXT PRIMARY KEY,
+                    chapter_id TEXT NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'new',
+                    stability REAL NOT NULL DEFAULT 0.0,
+                    difficulty REAL NOT NULL DEFAULT 5.0,
+                    reps INTEGER NOT NULL DEFAULT 0,
+                    lapses INTEGER NOT NULL DEFAULT 0,
+                    scheduled_days INTEGER NOT NULL DEFAULT 0,
+                    last_review_at TEXT,
+                    due_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    project_id TEXT NOT NULL DEFAULT 'dio-lab',
+                    chapter_id TEXT NOT NULL DEFAULT 'ch7',
+                    interaction_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS ai_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    reasoning TEXT NOT NULL DEFAULT '',
+                    meta_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (session_id) REFERENCES ai_sessions(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS oj_submissions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    problem_id TEXT NOT NULL,
+                    code TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    passed INTEGER NOT NULL DEFAULT 0,
+                    total INTEGER NOT NULL DEFAULT 0,
+                    elapsed_ms REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
+            # Safe additive column migrations for v4.0 call_graph & ast_engine
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(custom_projects)").fetchall()}
+            if "call_graph_json" not in cols:
+                conn.execute("ALTER TABLE custom_projects ADD COLUMN call_graph_json TEXT NOT NULL DEFAULT '[]'")
+            if "ast_engine" not in cols:
+                conn.execute("ALTER TABLE custom_projects ADD COLUMN ast_engine TEXT NOT NULL DEFAULT ''")
             conn.commit()
 
     def _reload_questions(self) -> None:
@@ -364,6 +420,8 @@ class StudyLabStore:
                 "anchor_count": len(anchors),
                 "anchors": anchors,
                 "hotspots": json.loads(r["hotspots_json"] or "[]"),
+                "call_graph": json.loads((r["call_graph_json"] if "call_graph_json" in r.keys() else "[]") or "[]"),
+                "ast_engine": (r["ast_engine"] if "ast_engine" in r.keys() else "") or "",
                 "ai_summary": r["ai_summary"] or "",
                 "created_at": r["created_at"],
             })
@@ -406,6 +464,8 @@ class StudyLabStore:
                 "anchor_count": len(anchors),
                 "anchors": anchors,
                 "hotspots": json.loads(r["hotspots_json"] or "[]"),
+                "call_graph": json.loads((r["call_graph_json"] if "call_graph_json" in r.keys() else "[]") or "[]"),
+                "ast_engine": (r["ast_engine"] if "ast_engine" in r.keys() else "") or "",
                 "ai_summary": r["ai_summary"] or "",
                 "created_at": r["created_at"],
             }
@@ -423,7 +483,8 @@ class StudyLabStore:
             source_label = folder
         elif source_type == "github":
             url = str(payload.get("url") or "").strip()
-            detected_name, files, source_label = project_analyzer.fetch_github_repo(url)
+            token = str(payload.get("github_token") or "").strip()
+            detected_name, files, source_label = project_analyzer.fetch_github_repo(url, github_token=token)
             name = custom_name or detected_name
         elif source_type == "upload":
             raw_files = payload.get("files") or []
@@ -460,8 +521,9 @@ class StudyLabStore:
                 """
                 INSERT INTO custom_projects (
                     id, name, source_type, source_label, file_count, total_lines,
-                    languages_json, chapter_counts_json, anchors_json, hotspots_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    languages_json, chapter_counts_json, anchors_json, hotspots_json,
+                    call_graph_json, ast_engine, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pid,
@@ -474,6 +536,8 @@ class StudyLabStore:
                     json.dumps(report["chapter_counts"], ensure_ascii=False),
                     json.dumps(report["anchors"], ensure_ascii=False),
                     json.dumps(report["hotspots"], ensure_ascii=False),
+                    json.dumps(report.get("call_graph") or [], ensure_ascii=False),
+                    str(report.get("ast_engine") or ""),
                     now_iso,
                 ),
             )
@@ -1303,6 +1367,372 @@ class StudyLabStore:
             conn.execute("INSERT INTO lab_runs (lab_kind, lab_key, summary_json, created_at) VALUES (?, ?, ?, ?)", (kind, key, json.dumps(summary, ensure_ascii=False), utc_now_iso()))
             conn.commit()
 
+    # -------------------- v4.0: FSRS-4.5 Spaced Repetition --------------------
+
+    def get_fsrs_due(self, chapter_id: str = "all") -> dict[str, Any]:
+        now = fsrs_engine.utc_now()
+        now_iso = fsrs_engine.iso_str(now)
+        with self._lock, self._connect() as conn:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM fsrs_cards ORDER BY due_at ASC").fetchall()]
+
+        card_map = {r["question_id"]: r for r in rows}
+        due_cards = [
+            r for r in rows
+            if (chapter_id in ("", "all") or r["chapter_id"] == chapter_id)
+            and r["question_id"] in self.question_map
+            and (r["due_at"] <= now_iso)
+        ]
+
+        # If no existing card is due yet, suggest the first unscheduled non-blind practice question
+        next_q = None
+        next_card = None
+        if due_cards:
+            next_card = due_cards[0]
+            next_q = self.sanitize_question(self.question_map[next_card["question_id"]], is_blind_mode=False)
+        else:
+            for q in self.questions:
+                if q.get("is_blind"):
+                    continue
+                if chapter_id not in ("", "all") and q["chapter_id"] != chapter_id:
+                    continue
+                if q["id"] not in card_map:
+                    next_q = self.sanitize_question(q, is_blind_mode=False)
+                    next_card = fsrs_engine.default_card_state(q["id"], q["chapter_id"])
+                    break
+
+        previews = (
+            fsrs_engine.preview_intervals(next_card, question_id=next_q["id"], chapter_id=next_q["chapter_id"], now=now)
+            if next_q
+            else {}
+        )
+        avg_stab = round(sum(float(r["stability"]) for r in rows) / len(rows), 2) if rows else 0.0
+        return {
+            "due_now": len(due_cards),
+            "scheduled_total": len(rows),
+            "avg_stability_days": avg_stab,
+            "question": next_q,
+            "card": next_card,
+            "interval_preview": previews,
+        }
+
+    def review_fsrs(self, question_id: str, rating: int) -> dict[str, Any]:
+        q = self.question_map.get(question_id)
+        if not q:
+            raise ValueError(f"未找到题目：{question_id}")
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM fsrs_cards WHERE question_id = ?", (question_id,)).fetchone()
+            cur = dict(row) if row else None
+            updated = fsrs_engine.review_card(cur, rating, question_id=question_id, chapter_id=q["chapter_id"])
+            conn.execute(
+                """
+                INSERT INTO fsrs_cards (
+                    question_id, chapter_id, state, stability, difficulty,
+                    reps, lapses, scheduled_days, last_review_at, due_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(question_id) DO UPDATE SET
+                    state=excluded.state,
+                    stability=excluded.stability,
+                    difficulty=excluded.difficulty,
+                    reps=excluded.reps,
+                    lapses=excluded.lapses,
+                    scheduled_days=excluded.scheduled_days,
+                    last_review_at=excluded.last_review_at,
+                    due_at=excluded.due_at
+                """,
+                (
+                    updated["question_id"], updated["chapter_id"], updated["state"],
+                    updated["stability"], updated["difficulty"], updated["reps"],
+                    updated["lapses"], updated["scheduled_days"], updated["last_review_at"],
+                    updated["due_at"],
+                ),
+            )
+            conn.commit()
+        updated["next_label"] = fsrs_engine.format_interval_label(int(updated["scheduled_days"]))
+        return updated
+
+    # -------------------- v4.0: Built-In 408 OJ Sandbox --------------------
+
+    def list_oj_problems(self) -> list[dict[str, Any]]:
+        probs = oj_runner.list_problems()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT problem_id, verdict, passed, total, elapsed_ms, created_at FROM oj_submissions ORDER BY id DESC"
+            ).fetchall()
+        latest: dict[str, dict[str, Any]] = {}
+        solved: set[str] = set()
+        for r in rows:
+            pid = r["problem_id"]
+            if r["verdict"] == "AC":
+                solved.add(pid)
+            if pid not in latest:
+                latest[pid] = dict(r)
+        for p in probs:
+            p["solved"] = p["id"] in solved
+            p["last_submission"] = latest.get(p["id"])
+        return probs
+
+    def run_oj_submission(self, problem_id: str, code: str) -> dict[str, Any]:
+        res = oj_runner.judge_python_submission(problem_id, code)
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO oj_submissions (problem_id, code, verdict, passed, total, elapsed_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (problem_id, code, res["verdict"], int(res.get("passed", 0)), int(res.get("total", 0)), float(res.get("elapsed_ms", 0.0)), utc_now_iso()),
+            )
+            conn.commit()
+        return res
+
+    # -------------------- v4.0: Multi-Session Persistent AI History --------------------
+
+    def list_ai_sessions(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*, (SELECT COUNT(*) FROM ai_messages m WHERE m.session_id = s.id) AS msg_count
+                FROM ai_sessions s
+                ORDER BY s.updated_at DESC
+                LIMIT 60
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_ai_session(self, session_id: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            s = conn.execute("SELECT * FROM ai_sessions WHERE id = ?", (session_id,)).fetchone()
+            if not s:
+                raise FileNotFoundError(f"未找到 AI 会话：{session_id}")
+            msgs = conn.execute("SELECT * FROM ai_messages WHERE session_id = ? ORDER BY id ASC", (session_id,)).fetchall()
+        out_msgs = []
+        for m in msgs:
+            meta = {}
+            try:
+                meta = json.loads(m["meta_json"] or "{}")
+            except Exception:
+                pass
+            out_msgs.append({
+                "id": m["id"],
+                "role": m["role"],
+                "text": m["text"],
+                "reasoning": m["reasoning"] or "",
+                "meta": meta or None,
+                "created_at": m["created_at"],
+            })
+        return {**dict(s), "messages": out_msgs}
+
+    def upsert_ai_session(self, payload: dict[str, Any]) -> dict[str, Any]:
+        sid = str(payload.get("id") or "").strip() or f"sess-{uuid.uuid4().hex[:10]}"
+        title = str(payload.get("title") or "新对话").strip()[:80] or "新对话"
+        project_id = str(payload.get("project_id") or "dio-lab").strip()
+        chapter_id = str(payload.get("chapter_id") or "ch7").strip()
+        interaction_id = str(payload.get("interaction_id") or "").strip()
+        now_iso = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO ai_sessions (id, title, project_id, chapter_id, interaction_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title=excluded.title,
+                    project_id=excluded.project_id,
+                    chapter_id=excluded.chapter_id,
+                    interaction_id=CASE WHEN excluded.interaction_id != '' THEN excluded.interaction_id ELSE ai_sessions.interaction_id END,
+                    updated_at=excluded.updated_at
+                """,
+                (sid, title, project_id, chapter_id, interaction_id, now_iso, now_iso),
+            )
+            conn.commit()
+        return self.get_ai_session(sid)
+
+    def append_ai_message(self, session_id: str, role: str, text: str, reasoning: str = "", meta: dict[str, Any] | None = None, interaction_id: str = "") -> None:
+        if not session_id:
+            return
+        now_iso = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            exists = conn.execute("SELECT 1 FROM ai_sessions WHERE id = ?", (session_id,)).fetchone()
+            if not exists:
+                conn.execute(
+                    "INSERT INTO ai_sessions (id, title, project_id, chapter_id, interaction_id, created_at, updated_at) VALUES (?, ?, 'dio-lab', 'ch7', ?, ?, ?)",
+                    (session_id, text[:26] or "新对话", interaction_id, now_iso, now_iso),
+                )
+            conn.execute(
+                "INSERT INTO ai_messages (session_id, role, text, reasoning, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (session_id, role, text, reasoning or "", json.dumps(meta or {}, ensure_ascii=False), now_iso),
+            )
+            if interaction_id:
+                conn.execute("UPDATE ai_sessions SET interaction_id = ?, updated_at = ? WHERE id = ?", (interaction_id, now_iso, session_id))
+            else:
+                conn.execute("UPDATE ai_sessions SET updated_at = ? WHERE id = ?", (now_iso, session_id))
+            conn.commit()
+
+    def delete_ai_session(self, session_id: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM ai_messages WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM ai_sessions WHERE id = ?", (session_id,))
+            conn.commit()
+        return {"ok": True, "deleted": session_id}
+
+    # -------------------- v4.0: Full Cross-Mode Learning Backup & Merge --------------------
+
+    def export_full_backup(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            def _dump(table: str) -> list[dict[str, Any]]:
+                return [dict(r) for r in conn.execute(f"SELECT * FROM {table}").fetchall()]
+
+            return {
+                "schema": "code408-studio-backup-v4",
+                "app_version": APP_VERSION,
+                "exported_at": utc_now_iso(),
+                "attempts": _dump("attempts"),
+                "wrong_queue": _dump("wrong_queue"),
+                "fsrs_cards": _dump("fsrs_cards"),
+                "notes": _dump("distillation_notes"),
+                "roadmap_checks": _dump("roadmap_checks"),
+                "custom_questions": _dump("custom_questions"),
+                "ai_sessions": _dump("ai_sessions"),
+                "ai_messages": _dump("ai_messages"),
+                "oj_submissions": _dump("oj_submissions"),
+            }
+
+    def import_full_backup(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict) or not str(payload.get("schema", "")).startswith("code408-studio-backup"):
+            raise ValueError("无效的 Code408 Studio 备份文件格式。")
+        counts: dict[str, int] = {}
+        with self._lock, self._connect() as conn:
+            # Merge notes
+            n_notes = 0
+            for r in payload.get("notes") or []:
+                if not r.get("chapter_id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO distillation_notes (chapter_id, one_liner, logic_vs_storage, core_ops_complexity, pitfalls, dio_mapping, next_question, user_raw_scratch, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(chapter_id) DO UPDATE SET
+                        one_liner=excluded.one_liner, logic_vs_storage=excluded.logic_vs_storage,
+                        core_ops_complexity=excluded.core_ops_complexity, pitfalls=excluded.pitfalls,
+                        dio_mapping=excluded.dio_mapping, next_question=excluded.next_question,
+                        user_raw_scratch=excluded.user_raw_scratch, updated_at=excluded.updated_at
+                    """,
+                    (r["chapter_id"], r.get("one_liner", ""), r.get("logic_vs_storage", ""), r.get("core_ops_complexity", ""),
+                     r.get("pitfalls", ""), r.get("dio_mapping", ""), r.get("next_question", ""), r.get("user_raw_scratch", ""),
+                     r.get("updated_at") or utc_now_iso()),
+                )
+                n_notes += 1
+            counts["notes"] = n_notes
+
+            # Merge roadmap checks
+            n_road = 0
+            for r in payload.get("roadmap_checks") or []:
+                if not r.get("item_id"):
+                    continue
+                conn.execute(
+                    "INSERT INTO roadmap_checks (item_id, done, updated_at) VALUES (?, ?, ?) ON CONFLICT(item_id) DO UPDATE SET done=excluded.done, updated_at=excluded.updated_at",
+                    (r["item_id"], 1 if r.get("done") else 0, r.get("updated_at") or utc_now_iso()),
+                )
+                n_road += 1
+            counts["roadmap_checks"] = n_road
+
+            # Merge FSRS cards (keep most recent review)
+            n_fsrs = 0
+            for r in payload.get("fsrs_cards") or []:
+                if not r.get("question_id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO fsrs_cards (question_id, chapter_id, state, stability, difficulty, reps, lapses, scheduled_days, last_review_at, due_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(question_id) DO UPDATE SET
+                        state=excluded.state, stability=excluded.stability, difficulty=excluded.difficulty,
+                        reps=MAX(fsrs_cards.reps, excluded.reps), lapses=MAX(fsrs_cards.lapses, excluded.lapses),
+                        scheduled_days=excluded.scheduled_days, last_review_at=excluded.last_review_at, due_at=excluded.due_at
+                    """,
+                    (r["question_id"], r.get("chapter_id", "ch1"), r.get("state", "review"), float(r.get("stability", 1.0)),
+                     float(r.get("difficulty", 5.0)), int(r.get("reps", 1)), int(r.get("lapses", 0)),
+                     int(r.get("scheduled_days", 1)), r.get("last_review_at"), r.get("due_at") or utc_now_iso()),
+                )
+                n_fsrs += 1
+            counts["fsrs_cards"] = n_fsrs
+
+            # Merge wrong_queue
+            n_wrong = 0
+            for r in payload.get("wrong_queue") or []:
+                if not r.get("question_id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO wrong_queue (question_id, chapter_id, wrong_count, status, last_wrong_at, resolved_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(question_id) DO UPDATE SET
+                        wrong_count=MAX(wrong_queue.wrong_count, excluded.wrong_count),
+                        status=excluded.status, last_wrong_at=excluded.last_wrong_at, resolved_at=excluded.resolved_at
+                    """,
+                    (r["question_id"], r.get("chapter_id", "ch1"), int(r.get("wrong_count", 1)),
+                     r.get("status", "pending"), r.get("last_wrong_at") or utc_now_iso(), r.get("resolved_at")),
+                )
+                n_wrong += 1
+            counts["wrong_queue"] = n_wrong
+
+            # Merge custom questions
+            n_cq = 0
+            for r in payload.get("custom_questions") or []:
+                if not r.get("id") or not r.get("payload_json"):
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO custom_questions (id, project_id, chapter_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (r["id"], r.get("project_id", "dio-lab"), r.get("chapter_id", "ch1"), r["payload_json"], r.get("created_at") or utc_now_iso()),
+                )
+                n_cq += 1
+            counts["custom_questions"] = n_cq
+
+            # Merge AI sessions
+            n_sess = 0
+            for s in payload.get("ai_sessions") or []:
+                if not s.get("id"):
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO ai_sessions (id, title, project_id, chapter_id, interaction_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (s["id"], s.get("title", "历史会话"), s.get("project_id", "dio-lab"), s.get("chapter_id", "ch7"),
+                     s.get("interaction_id", ""), s.get("created_at") or utc_now_iso(), s.get("updated_at") or utc_now_iso()),
+                )
+                n_sess += 1
+            counts["ai_sessions"] = n_sess
+            conn.commit()
+
+        self._reload_questions()
+        return {"ok": True, "restored": counts}
+
+    @staticmethod
+    def check_github_update() -> dict[str, Any]:
+        import ssl as _ssl
+        import urllib.request as _ur
+
+        url = f"https://api.github.com/repos/{GITHUB_REPO_SLUG}/tags?per_page=5"
+        try:
+            req = _ur.Request(url, headers={"User-Agent": f"Code408-Studio/{APP_VERSION}", "Accept": "application/vnd.github+json"})
+            with _ur.urlopen(req, timeout=5, context=_ssl.create_default_context()) as resp:
+                tags = json.loads(resp.read().decode("utf-8", errors="replace"))
+            latest = ""
+            if isinstance(tags, list) and tags:
+                latest = str(tags[0].get("name") or "").lstrip("v")
+            has_upd = bool(latest and latest != APP_VERSION and tuple(int(x) for x in latest.split(".") if x.isdigit()) > tuple(int(x) for x in APP_VERSION.split(".") if x.isdigit()))
+            return {
+                "ok": True,
+                "current_version": APP_VERSION,
+                "latest_version": latest or APP_VERSION,
+                "has_update": has_upd,
+                "release_url": f"https://github.com/{GITHUB_REPO_SLUG}/releases",
+                "repo_url": f"https://github.com/{GITHUB_REPO_SLUG}",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "current_version": APP_VERSION,
+                "latest_version": APP_VERSION,
+                "has_update": False,
+                "release_url": f"https://github.com/{GITHUB_REPO_SLUG}/releases",
+                "repo_url": f"https://github.com/{GITHUB_REPO_SLUG}",
+                "detail": str(exc)[:120],
+            }
+
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
@@ -1368,6 +1798,10 @@ def make_handler(store: StudyLabStore, static_root: Path):
                     pid = path.split("/api/projects/", 1)[1].strip("/")
                     self._send_json(200, store.delete_project(pid))
                     return
+                if path.startswith("/api/ai/sessions/"):
+                    sid = path.split("/api/ai/sessions/", 1)[1].strip("/")
+                    self._send_json(200, store.delete_ai_session(sid))
+                    return
                 self._send_json(404, {"error": "Not found"})
             except ValueError as err:
                 self._send_json(400, {"error": str(err)})
@@ -1380,7 +1814,27 @@ def make_handler(store: StudyLabStore, static_root: Path):
             qs = parse_qs(parsed.query)
             try:
                 if path == "/api/health":
-                    self._send_json(200, {"ok": True, "service": "code408-studio", "version": "2.0", "time": utc_now_iso()})
+                    self._send_json(200, {"ok": True, "service": "code408-studio", "version": APP_VERSION, "ast_engine": project_analyzer.get_ast_engine_info(), "time": utc_now_iso()})
+                    return
+                if path == "/api/desktop/check-update":
+                    self._send_json(200, store.check_github_update())
+                    return
+                if path == "/api/fsrs/due":
+                    self._send_json(200, store.get_fsrs_due(chapter_id=(qs.get("chapter") or ["all"])[0]))
+                    return
+                if path == "/api/oj/problems":
+                    self._send_json(200, {"problems": store.list_oj_problems()})
+                    return
+                if path == "/api/ai/sessions":
+                    self._send_json(200, {"sessions": store.list_ai_sessions()})
+                    return
+                if path.startswith("/api/ai/sessions/"):
+                    sid = path.split("/api/ai/sessions/", 1)[1].strip("/")
+                    self._send_json(200, store.get_ai_session(sid))
+                    return
+                if path == "/api/backup/export":
+                    data = json.dumps(store.export_full_backup(), ensure_ascii=False, indent=2).encode("utf-8")
+                    self._send_bytes(200, "application/json; charset=utf-8", data, {"Content-Disposition": 'attachment; filename="Code408_Studio_Backup.json"'})
                     return
                 if path == "/api/ai/status":
                     force = (qs.get("refresh") or ["0"])[0] in ("1", "true")
@@ -1480,6 +1934,26 @@ def make_handler(store: StudyLabStore, static_root: Path):
                 if path == "/api/questions/import":
                     self._send_json(200, store.import_custom_questions(body.get("questions") or [], project_id=str(body.get("project_id") or "dio-lab")))
                     return
+                if path == "/api/ai/sessions":
+                    self._send_json(200, store.upsert_ai_session(body))
+                    return
+                if path == "/api/fsrs/review":
+                    self._send_json(200, store.review_fsrs(str(body.get("question_id") or ""), int(body.get("rating") or 3)))
+                    return
+                if path == "/api/oj/run":
+                    self._send_json(200, store.run_oj_submission(str(body.get("problem_id") or ""), str(body.get("code") or "")))
+                    return
+                if path == "/api/oj/grade":
+                    self._handle_oj_grade(body)
+                    return
+                if path == "/api/projects/git-diff":
+                    repo_dir = str(body.get("repo_dir") or "").strip() or str(store.dio_repo)
+                    ref = str(body.get("ref") or "HEAD~1").strip() or "HEAD~1"
+                    self._send_json(200, project_analyzer.analyze_git_diff(repo_dir, ref=ref))
+                    return
+                if path == "/api/backup/import":
+                    self._send_json(200, store.import_full_backup(body))
+                    return
                 if path == "/api/projects/import":
                     self._send_json(200, store.import_project(body))
                     return
@@ -1520,14 +1994,73 @@ def make_handler(store: StudyLabStore, static_root: Path):
         def _build_ai_prompt(self, body: dict[str, Any]) -> str:
             message = str(body.get("message") or "").strip()
             context = str(body.get("context") or "").strip()
+            mentioned = body.get("mentioned_files") or []
             if not message:
                 raise ValueError("请输入提问内容。")
+
+            parts: list[str] = []
             if context:
-                return f"【当前学习上下文与项目源码档案】\n{context[:12000]}\n\n【学习者提问】\n{message}"
-            return message
+                parts.append(f"【当前学习上下文与项目源码档案】\n{context[:10000]}")
+
+            if isinstance(mentioned, list) and mentioned:
+                file_blocks: list[str] = []
+                for mf in mentioned[:4]:
+                    if not isinstance(mf, dict):
+                        continue
+                    rel = str(mf.get("path") or "").strip()
+                    pid = str(mf.get("project_id") or "dio-lab").strip()
+                    if not rel:
+                        continue
+                    try:
+                        fdata = store.read_code_file(rel, start=1, end=140, project_id=pid)
+                        code_txt = "\n".join(f"{ln['num']}: {ln['text']}" for ln in fdata.get("lines", []))[:4000]
+                        file_blocks.append(f"### @{rel} (L1-L{fdata.get('end', 140)}/{fdata.get('total_lines', 0)})\n```\n{code_txt}\n```")
+                    except Exception:
+                        continue
+                if file_blocks:
+                    parts.append("【用户 @引用 的真实工程源码文件】\n" + "\n\n".join(file_blocks))
+
+            parts.append(f"【学习者提问】\n{message}")
+            return "\n\n".join(parts)
+
+        def _handle_oj_grade(self, body: dict[str, Any]) -> None:
+            pid = str(body.get("problem_id") or "").strip()
+            code = str(body.get("code") or "").strip()
+            verdict_summary = str(body.get("verdict_summary") or "").strip()
+            prob = oj_runner.get_problem(pid)
+            if not prob:
+                raise ValueError(f"未找到 OJ 题目：{pid}")
+            prompt = (
+                f"请严格扮演 **中国计算机考研 408 数据结构阅卷组专家**，对考生提交的【{prob['year']} · {prob['title']}】代码进行 **15 分制逐条采分点批改**：\n"
+                f"- 题目描述：{prob['description']}\n"
+                f"- 官方最优复杂度：{prob['optimal_complexity']}\n"
+                f"- 15 分采分标准：{prob['rubric']}\n"
+                f"- 本机 OJ 判题实测结果：{verdict_summary or '未运行'}\n\n"
+                f"【考生提交代码】\n```python\n{code[:6000]}\n```\n\n"
+                "请用 Markdown 表格给出「得分项 | 满分 | 考生得分 | 扣分/表扬点评」并汇总总分（X/15 分），最后给出一句考场提分改进建议。"
+            )
+            res = ai_client.call_ai(
+                user_input=prompt,
+                provider=body.get("provider"),
+                api_key=str(body.get("api_key") or self.headers.get("X-AI-Key") or ""),
+                model=body.get("model"),
+                base_url=str(body.get("base_url") or self.headers.get("X-AI-Base-URL") or ""),
+            )
+            if not res.get("ok"):
+                self._send_json(int(res.get("status") or 502), {"error": res.get("error", "AI 批改失败")})
+                return
+            self._send_json(200, {
+                "grade_markdown": res.get("text", ""),
+                "provider": res.get("provider", ""),
+                "model": res.get("model", ""),
+                "elapsed_sec": res.get("elapsed_sec", 0),
+            })
 
         def _handle_ai_chat(self, body: dict[str, Any]) -> None:
             prompt = self._build_ai_prompt(body)
+            session_id = str(body.get("session_id") or "").strip()
+            if session_id:
+                store.append_ai_message(session_id, "user", str(body.get("display_message") or body.get("message") or ""))
             res = ai_client.call_ai(
                 user_input=prompt,
                 provider=body.get("provider"),
@@ -1539,6 +2072,13 @@ def make_handler(store: StudyLabStore, static_root: Path):
             if not res.get("ok"):
                 self._send_json(int(res.get("status") or 502), {"error": res.get("error", "AI 调用失败")})
                 return
+            if session_id:
+                store.append_ai_message(
+                    session_id, "assistant", res.get("text", ""),
+                    reasoning=res.get("reasoning", ""),
+                    meta={"provider": res.get("provider", ""), "model": res.get("model", ""), "elapsedSec": res.get("elapsed_sec", 0)},
+                    interaction_id=res.get("interaction_id", ""),
+                )
             self._send_json(200, {
                 "reply": res.get("text", ""),
                 "interaction_id": res.get("interaction_id", ""),
@@ -1551,6 +2091,9 @@ def make_handler(store: StudyLabStore, static_root: Path):
         def _handle_ai_chat_stream(self, body: dict[str, Any]) -> None:
             prompt = self._build_ai_prompt(body)
             provider = ai_client.resolve_provider(body.get("provider"))
+            session_id = str(body.get("session_id") or "").strip()
+            if session_id:
+                store.append_ai_message(session_id, "user", str(body.get("display_message") or body.get("message") or ""))
 
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1572,6 +2115,27 @@ def make_handler(store: StudyLabStore, static_root: Path):
                         model=body.get("model"),
                         previous_interaction_id=body.get("interaction_id"),
                     ):
+                        if ev.get("type") == "done" and session_id:
+                            store.append_ai_message(
+                                session_id, "assistant", ev.get("reply", ""),
+                                reasoning=ev.get("reasoning", ""),
+                                meta={"provider": ev.get("provider", ""), "model": ev.get("model", ""), "elapsedSec": ev.get("elapsed_sec", 0)},
+                                interaction_id=ev.get("interaction_id", ""),
+                            )
+                        emit(ev)
+                elif provider == "openai_compat":
+                    for ev in ai_client.stream_openai_compat(
+                        user_input=prompt,
+                        model=body.get("model"),
+                        base_url=str(body.get("base_url") or self.headers.get("X-AI-Base-URL") or ""),
+                        api_key=str(body.get("api_key") or self.headers.get("X-AI-Key") or ""),
+                    ):
+                        if ev.get("type") == "done" and session_id:
+                            store.append_ai_message(
+                                session_id, "assistant", ev.get("reply", ""),
+                                reasoning=ev.get("reasoning", ""),
+                                meta={"provider": ev.get("provider", ""), "model": ev.get("model", ""), "elapsedSec": ev.get("elapsed_sec", 0)},
+                            )
                         emit(ev)
                 else:
                     emit({"type": "status", "message": f"正在连接 {provider} 模型…"})
@@ -1584,6 +2148,13 @@ def make_handler(store: StudyLabStore, static_root: Path):
                         base_url=str(body.get("base_url") or self.headers.get("X-AI-Base-URL") or ""),
                     )
                     if res.get("ok"):
+                        if session_id:
+                            store.append_ai_message(
+                                session_id, "assistant", res.get("text", ""),
+                                reasoning=res.get("reasoning", ""),
+                                meta={"provider": res.get("provider", provider), "model": res.get("model", ""), "elapsedSec": res.get("elapsed_sec", 0)},
+                                interaction_id=res.get("interaction_id", ""),
+                            )
                         emit({
                             "type": "done",
                             "reply": res.get("text", ""),
