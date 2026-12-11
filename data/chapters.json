@@ -1,0 +1,1187 @@
+[
+  {
+    "id": "ch1",
+    "order": 1,
+    "short_title": "第1章",
+    "title": "绪论与算法时空复杂度",
+    "accent": "mint",
+    "wangdao_pages": "书 p.1–12（PDF p.12–23）",
+    "yan_pages": "书 p.1–17（PDF p.12–28）",
+    "out_of_scope_note": "408 考纲全覆盖；注意 2027 王道 PDF p.12 页眉印错为“第7章”，实为第 1 章起始页。",
+    "mapping_badge": "真底层同源",
+    "dio_highlight": "catalog.py search_catalog() 与 list_public_catalog_items() 的全表内存遍历耗时模型 O(N·L + N log N)",
+    "viz_id": "ch1",
+    "story_hook": "假设你手头有 4 张 D.I.O ADHD 资源卡片（3 篇博客 + 1 个视频，其中 1 篇还是草稿）。你要在网页上只展示“已发布且含关键词”的前 2 张卡片：电脑底层到底检查了几条记录？如果从 59 条涨到 5,000 条，耗时是线性涨还是指数炸？这就是第 1 章要建立的『三要素』与『大 O 增长率』直觉。",
+    "core_concepts": [
+      {
+        "title": "数据、数据元素、数据项与数据对象",
+        "body": "在 D.I.O 数据库 `catalog_items` 表里：整张表是**数据对象**；每一行资源卡片（如 `blog:adhd-explained`）是一个**数据元素**（最小独立处理单位）；每一列（`title`、`status`、`sort_order`）是不可再分的**数据项**。",
+        "formula": "\\text{数据项} \\subset \\text{数据元素} \\subset \\text{数据对象} \\subset \\text{数据}"
+      },
+      {
+        "title": "数据结构三要素（高频必考）",
+        "body": "1. **逻辑结构**：数据元素之间的逻辑关系（集合、线性、树形、图状），**独立于计算机存储**。\n2. **存储结构（物理结构）**：在内存/磁盘里怎么放（顺序存储、链式存储、索引存储、散列存储）。\n3. **数据的运算**：定义（针对逻辑结构，做什么）vs 实现（针对存储结构，怎么做）。",
+        "formula": "\\text{同一逻辑结构} \\xrightarrow{\\text{不同存储结构}} \\text{操作效率天差地别}"
+      },
+      {
+        "title": "时间复杂度与空间复杂度 O(·)",
+        "body": "408 永远看**最坏时间复杂度**与**增长量级**，忽略常数项与低次项。记住黄金排序：$O(1) < O(\\log_2 n) < O(n) < O(n\\log_2 n) < O(n^2) < O(2^n) < O(n!)$。\n**原地工作（In-place）**指的是算法所需辅助空间为常量 $O(1)$，不是不需要内存。",
+        "formula": "T(n) = O(f(n)) \\iff \\exists\\, c>0, n_0>0,\\; T(n) \\le c \\cdot f(n)"
+      }
+    ],
+    "pitfalls": [
+      "误以为『逻辑结构决定存储结构』：错！同一线性表既可用顺序存储（数组），也可用链式存储（链表）。",
+      "误以为『分页只返回 6 条，时间复杂度就是 O(6)』：在 D.I.O 当前 `list_public_catalog_items` 中，因为是把全部 $N$ 条先读进 Python 过滤排序再切片，所以即使只要 6 条，时间依然是 $O(N \\log N)$！",
+      "忽略循环变量倍增 `i = i * 2`：执行次数满足 $2^k \\le n \\implies k = \\lfloor \\log_2 n \\rfloor$，是 $O(\\log_2 n)$ 而非 $O(n)$。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 伪代码：两类最常见复杂度模板",
+      "c_code": "// 模板 A：单层线性扫描 O(n)\nfor (int i = 0; i < n; i++) {\n    if (items[i].status == PUBLISHED) count++;\n}\n\n// 模板 B：倍增循环 O(log2 n)\nfor (int i = 1; i <= n; i = i * 2) {\n    steps++;\n}",
+      "py_title": "D.I.O 真实 Python 源码：全量扫描 + 排序切片",
+      "py_code": "# backend/app/catalog.py (当前 v1.2.3 写法)\nrows = session.exec(select(CatalogItem).where(...)).all()  # 拉取 N 条\nmatched = [r for r in rows if matches(r, q)]               # O(N * L)\nmatched.sort(key=...)                                      # O(N log N)\nreturn matched[offset : offset + limit]                    # 只返回 K 条，但前面已花 O(N log N)"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "list_public_catalog_items()",
+        "start_line": 870,
+        "end_line": 911,
+        "mapping_type": "true_underlying",
+        "summary": "每次公开分页查询都把符合基础条件的行全量加载到 Python 内存做年龄/场景过滤与排序，再切片返回。",
+        "complexity": "时间 O(N·L + N log N)，空间 O(N)；当前 59 条约 1~3ms，破千条后显著变慢。",
+        "future_repair": "v1.3 修补：将常规分页下推给 SQL `WHERE ... ORDER BY ... LIMIT/OFFSET`，配合复合索引把查询降到 O(log N + K)。"
+      },
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "search_catalog()",
+        "start_line": 914,
+        "end_line": 987,
+        "mapping_type": "true_underlying",
+        "summary": "每次全文检索遍历全部已发布资源，并现场调用 HTML 解析器提取纯文本做子串计数打分。",
+        "complexity": "时间 O(N·L)，每次请求重复扫描全部 13 万字正文。",
+        "future_repair": "v1.3 空间换时间：保存时预计算 `plain_text` 列；v1.4 引入倒排词索引。"
+      },
+      {
+        "file": "backend/app/main.py",
+        "symbol": "admin_list_records()",
+        "start_line": 707,
+        "end_line": 736,
+        "mapping_type": "true_underlying",
+        "summary": "管理员查看科研记录列表，同样先查询组装再按创建时间归并/截取，适合练习分析输入规模 N 增长后的瓶颈。",
+        "complexity": "时间随样本量线性增长 O(N log N)。",
+        "future_repair": "大样本阶段改为数据库游标分页（Keyset Pagination）。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w1_ch1_concepts",
+        "week": 1,
+        "title": "手算三要素 + 王道 1.1–1.2 复杂度基础题",
+        "deliverable": "完成第 1 章 6 条式蒸馏笔记与 5 条假资源访问计数表"
+      }
+    ],
+    "phd_review_prompts": [
+      "为什么在 D.I.O 当前只有 59 条资源时，我们在 Python 内存里过滤排序是合理取舍，而不是一上来就写复杂倒排索引？（工程成本 vs 数据规模拐点）",
+      "如果未来文章涨到 1,000 篇，把 `plain_text` 预先存成数据库列属于哪种 408 经典思想？（空间换时间）"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "1.1",
+        "name": "数据结构的基本概念（三要素、逻辑 vs 存储、ADT）",
+        "wd": "书 p.1–5 (PDF 12–16)",
+        "yan": "书 p.1–10",
+        "stars": 2,
+        "focus": "区分四类逻辑结构与四类存储结构；分清数据对象/元素/数据项"
+      },
+      {
+        "code": "1.2",
+        "name": "算法与算法评价（五大特性、时间/空间复杂度、原地工作）",
+        "wd": "书 p.5–12 (PDF 16–23)",
+        "yan": "书 p.12–17",
+        "stars": 3,
+        "focus": "单层/嵌套/倍增/递归时间复杂度手算；408 几乎年年考 1 道选择 + 算法大题复杂度分析"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：依赖型嵌套循环手算（408 真题常考母题）",
+        "prompt": "求下面循环中 `x++` 的执行次数与时间复杂度：\n```c\nint x = 0;\nfor (int i = 1; i <= n; i++)\n    for (int j = 1; j <= i; j++)\n        x++;\n```",
+        "steps": [
+          "第 1 步（列举小规模）：当 i=1 内层跑 1 次；i=2 跑 2 次；…；i=n 跑 n 次。",
+          "第 2 步（等差数列求和）：总次数 T(n) = 1 + 2 + … + n = n(n+1)/2 = (1/2)n² + (1/2)n。",
+          "第 3 步（抓主项去系数）：舍去低次项 n 和常数系数 1/2，得时间复杂度 O(n²)。"
+        ],
+        "cloze_answer": "O(n²)"
+      },
+      {
+        "title": "例题 2：平方根终止循环（极易误选 O(n)！）",
+        "prompt": "求 `int i = 0, s = 0; while (s < n) { i++; s = s + i; }` 的时间复杂度：",
+        "steps": [
+          "第 1 步（追踪变量关系）：第 k 次循环结束时，i = k，s = 1 + 2 + … + k = k(k+1)/2。",
+          "第 2 步（列退出不等式）：当 k(k+1)/2 ≥ n 时退出，约等于 k² ≈ 2n。",
+          "第 3 步（开方解 k）：k ≈ √(2n)，忽略常数 √2，时间复杂度为 O(√n)！"
+        ],
+        "cloze_answer": "O(√n)"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "逻辑结构 vs 存储结构",
+        "a": "逻辑结构：元素间抽象关系（线/树/图），与内存无关",
+        "b": "存储结构：内存物理放法（顺序/链式/索引/散列）",
+        "tip": "同一逻辑结构可有多种存储实现"
+      },
+      {
+        "dim": "数据元素 vs 数据项",
+        "a": "数据元素：基本单位（表里一整行记录）",
+        "b": "数据项：不可分割的最小单位（行里的单个字段）",
+        "tip": "记：一行=元素，一格=项"
+      },
+      {
+        "dim": "原地工作 vs 空间 O(n)",
+        "a": "原地工作：额外辅助空间为常数 O(1)",
+        "b": "空间 O(n)：开了等长辅助数组或递归栈深 n",
+        "tip": "原地不是 0 内存，而是 O(1) 辅助空间"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "递归复杂度推导模板（阶乘 vs 二分递归）",
+        "complexity": "线性递归 T(n)=T(n-1)+O(1) ⇒ O(n)；二分递归 T(n)=T(n/2)+O(1) ⇒ O(log n)",
+        "code": "// 线性递归：时间 O(n)，递归工作栈空间 O(n)\nint fact(int n) {\n    if (n <= 1) return 1;\n    return n * fact(n - 1);\n}\n// 二分递归：每次规模减半，栈深与时间均为 O(log2 n)\nint bin_step(int n) {\n    if (n <= 1) return 1;\n    return 1 + bin_step(n / 2);\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch2",
+    "order": 2,
+    "short_title": "第2章",
+    "title": "线性表（顺序表与双向链表）",
+    "accent": "sky",
+    "wangdao_pages": "书 p.13–62（PDF p.24–73）",
+    "yan_pages": "书 p.18–43（PDF p.29–54）",
+    "out_of_scope_note": "408 高频大题重灾区（双指针、链表逆置、找中点、判环、归并）；带头结点 vs 不带头结点务必区分。",
+    "mapping_badge": "真底层同源",
+    "dio_highlight": "middleware_security.py SecurityTracker 的 OrderedDict（散列表 + 双向循环链表）实现 O(1) LRU 淘汰",
+    "viz_id": "ch2",
+    "story_hook": "黑客拿 10 万个假 IP 疯狂请求 D.I.O 网站，后端内存里记录每个 IP 状态的表不能无限膨胀（上限 4,096 个）。每次超限时，我们要踢掉『最久没来过』的那个 IP。如果全放进数组，踢最老的要整体搬移 4,095 格；而 Python `OrderedDict` 内部用一根**双向链表**串起所有 IP，把刚来过的 IP 移到队尾只需改 4 根指针，永远 $O(1)$！",
+    "core_concepts": [
+      {
+        "title": "顺序表（随机存取 vs 插删搬移）",
+        "body": "逻辑相邻、物理内存也连续。按位查找 `L.data[i]` 只需一次地址算术运算，时间 $O(1)$；但第 $i$ 位插入/删除平均要移动约 $n/2$ 个元素，时间 $O(n)$。Python 的 `list` 底层就是动态扩容顺序表。",
+        "formula": "\\text{LOC}(a_i) = \\text{LOC}(a_0) + i \\times \\text{sizeof}(\\text{ElemType})"
+      },
+      {
+        "title": "单链表与头插法 / 尾插法",
+        "body": "结点物理位置随意，靠 `next` 指针串联。**头插法**建表会使序列**逆置**（408 原题常用来就地逆置链表）；**尾插法**保持原序。插入/删除永远牢记口诀：**先连后断，防止断链丢失后继！**",
+        "formula": "s\\to next = p\\to next;\\quad p\\to next = s;\\quad (\\text{绝不可颠倒!})"
+      },
+      {
+        "title": "双向链表与 O(1) LRU 淘汰",
+        "body": "每个结点同时有 `prior` 和 `next` 两根指针，已知结点指针 $p$ 时删除自己不需要从头找前驱！把**散列表（O(1) 找结点）+ 双向链表（O(1) 移到队尾 & 删表头）**合体，就是工业界最经典的 **LRU 缓存**（正是 D.I.O WAF 里的 `OrderedDict`）。",
+        "formula": "p\\to prior\\to next = p\\to next;\\quad p\\to next\\to prior = p\\to prior;"
+      }
+    ],
+    "pitfalls": [
+      "把数组删除第 1 个元素误当成 $O(1)$：顺序表头删必须把后面 $n-1$ 个元素全部左移，是 $O(n)$！",
+      "单链表插入写反两行指针顺序：先写 `p->next = s` 会瞬间覆盖原后继地址，导致整条后半链表内存泄漏！",
+      "双链表把节点移到队尾时漏改 `prior` 指针：摘除 + 尾插总共要维护相邻节点的前后双向指针。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：双链表 O(1) 摘除结点 p",
+      "c_code": "typedef struct DNode {\n    ElemType data;\n    struct DNode *prior, *next;\n} DNode;\n\n// 已知结点 p，将其从双链表摘除 (O(1))\np->prior->next = p->next;\nif (p->next != NULL) {\n    p->next->prior = p->prior;\n}",
+      "py_title": "D.I.O 真实 Python 源码：OrderedDict LRU 维护",
+      "py_code": "# backend/app/middleware_security.py L129-L131\ndef _evict_if_needed(self, mapping: OrderedDict) -> None:\n    while len(mapping) > self.max_tracked_ips:\n        # popitem(last=False) 直接摘掉双向链表最左端表头 -> O(1)\n        mapping.popitem(last=False)"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/middleware_security.py",
+        "symbol": "SecurityTracker._evict_if_needed() & move_to_end()",
+        "start_line": 99,
+        "end_line": 146,
+        "mapping_type": "true_underlying",
+        "summary": "WAF 安全追踪器用 OrderedDict 记录最多 4096 个 IP 的限流桶与封禁状态，访问时 move_to_end() 刷新活跃度，超限时 popitem(last=False) 淘汰最老 IP。",
+        "complexity": "查询、更新活跃度、淘汰最老项全部 O(1)！",
+        "future_repair": "v1.4 扩容多实例时迁移至 Redis（Redis 内部过期淘汰底层依然是哈希表 + 双向链表思想）。"
+      },
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "parse_static_catalog_snapshot()",
+        "start_line": 535,
+        "end_line": 659,
+        "mapping_type": "true_underlying",
+        "summary": "使用 Python list 动态顺序表顺序追加解析出来的 59 条卡片记录，尾插均摊 O(1)。",
+        "complexity": "顺序表尾部 append 均摊 O(1)，空间 O(N)。",
+        "future_repair": "已是线性最优，只需保持流式/幂等导入。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w1_ch2_seq",
+        "week": 1,
+        "title": "王道 2.1–2.2 顺序表插删搬移手算与 C 数组补基",
+        "deliverable": "手算顺序表插删平均移动次数公式"
+      },
+      {
+        "id": "w2_ch2_linked",
+        "week": 2,
+        "title": "王道 2.3 单/双/循环链表 + 解剖 OrderedDict LRU 双向链表",
+        "deliverable": "手绘断链反例图 + OrderedDict 四指针移动图"
+      }
+    ],
+    "phd_review_prompts": [
+      "为什么 `SecurityTracker` 单用 `dict` 或单用 `list` 都做不到 $O(1)$ LRU 淘汰，而必须把哈希表和双向链表合体？",
+      "Python 的 `OrderedDict` 存在单进程内存里，如果 Render 以后开 2 个 worker 进程会出现什么问题？"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "2.1–2.2",
+        "name": "线性表定义与顺序表（静态/动态分配、插删搬移均值）",
+        "wd": "书 p.13–29 (PDF 24–40)",
+        "yan": "书 p.18–26",
+        "stars": 3,
+        "focus": "插入平均移 n/2、删除平均移 (n-1)/2；双指针原地去重/划分大题"
+      },
+      {
+        "code": "2.3",
+        "name": "单链表、双链表、循环链表与静态链表",
+        "wd": "书 p.30–62 (PDF 41–73)",
+        "yan": "书 p.27–43",
+        "stars": 3,
+        "focus": "头插法原地逆置、快慢指针找中点/倒数第 k 个/判环、双链表 4 步指针重连"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：408 压轴高频——单链表 O(1) 空间就地逆置",
+        "prompt": "给定带头结点单链表 `L`，用 O(1) 辅助空间、O(n) 时间把所有数据结点原地反转。",
+        "steps": [
+          "第 1 步（断头重接）：指针 `p = L->next` 记住首数据结点，然后把 `L->next = NULL` 变成空链表。",
+          "第 2 步（防断链保存后继）：循环 `while (p != NULL)`，先用 `r = p->next` 抓住后续链表！",
+          "第 3 步（头插法逆序）：`p->next = L->next; L->next = p; p = r;` 依次把每个结点插到头结点正后方。"
+        ],
+        "cloze_answer": "先 r = p->next 保存后继，再头插法重接"
+      },
+      {
+        "title": "例题 2：快慢双指针一次遍历找链表倒数第 k 个结点（2009 408 真题）",
+        "prompt": "只允许遍历单链表一次，如何找到倒数第 k 个结点？",
+        "steps": [
+          "第 1 步（拉开 k 步距离）：`fast` 和 `slow` 同指头结点后，`fast` 先向前走 k 步。",
+          "第 2 步（同步齐步走）：只要 `fast != NULL`，`fast` 和 `slow` 每次各走 1 步。",
+          "第 3 步（到达终点）：当 `fast` 走出表尾变为 NULL 时，`slow` 恰好停在倒数第 k 个结点！时间 O(n)，空间 O(1)。"
+        ],
+        "cloze_answer": "fast 先走 k 步，再与 slow 同步走"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "顺序表 vs 单链表",
+        "a": "顺序表：随机存取 O(1)，头/中插删 O(n)，存储密度高",
+        "b": "单链表：顺序存取 O(n)，已知前驱插删 O(1)，多存指针域",
+        "tip": "查多用顺序表，频插删用链表"
+      },
+      {
+        "dim": "头插法 vs 尾插法",
+        "a": "头插法：最终顺序与输入完全逆序（适合原地逆置）",
+        "b": "尾插法：需维护尾指针 r，保持原始输入顺序",
+        "tip": "要逆序用头插，保原序用尾插"
+      },
+      {
+        "dim": "单循环链表 vs 双向循环链表",
+        "a": "仅尾指针单循环：删表尾仍需 O(n) 找前驱",
+        "b": "双循环链表：删头删尾删已知结点 p 全 O(1)",
+        "tip": "Python OrderedDict 靠双循环链表实现 O(1) LRU"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 大题王牌 1：带头结点单链表原地逆置",
+        "complexity": "时间 O(n)，辅助空间 O(1)",
+        "code": "void ReverseList(LinkList L) {\n    LNode *p = L->next, *r;\n    L->next = NULL;\n    while (p != NULL) {\n        r = p->next;      // 先抓后继防断链\n        p->next = L->next;\n        L->next = p;\n        p = r;\n    }\n}"
+      },
+      {
+        "name": "408 大题王牌 2：快慢指针找单链表中点",
+        "complexity": "时间 O(n)，辅助空间 O(1)",
+        "code": "LNode* FindMiddle(LinkList L) {\n    LNode *slow = L->next, *fast = L->next;\n    while (fast != NULL && fast->next != NULL) {\n        slow = slow->next;\n        fast = fast->next->next;\n    }\n    return slow; // 偶数长度时指向偏右中点\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch3",
+    "order": 3,
+    "short_title": "第3章",
+    "title": "栈、队列与特殊数组",
+    "accent": "amber",
+    "wangdao_pages": "书 p.63–108（PDF p.74–119）",
+    "yan_pages": "书 p.44–65, p.90–96（PDF p.55–76, 101–107）",
+    "out_of_scope_note": "408 重点：合法出栈序列（卡特兰数）、共享栈、循环队列判满/判空、中缀转后缀与表达式求值、对称/三角矩阵压缩下标。",
+    "mapping_badge": "真底层同源（队列）+ 概念同构（栈）",
+    "dio_highlight": "middleware_security.py check_rate_limit() 用 deque 实现 60 秒滑动窗口限流；_ArticleHTMLParser 追踪标签栈状态",
+    "viz_id": "ch3",
+    "story_hook": "D.I.O 后端规定『每个 IP 每 60 秒最多访问 API 90 次』。每来一个请求，我们把当前时间戳塞进队尾；同时把队头那些超过 60 秒的旧时间戳踢掉。因为时间戳天然按先来后到递增，最老的永远在队头——这正好是**先进先出（FIFO）队列**！而在处理博客 HTML 时，`<h2>` 开标签必须等 `</h2>` 闭标签配对结束，这是**后进先出（LIFO）栈**！",
+    "core_concepts": [
+      {
+        "title": "栈（LIFO）与合法出栈序列",
+        "body": "只允许在栈顶插入（`Push`）和删除（`Pop`）。$n$ 个不同元素依次进栈，合法出栈序列总数是**卡特兰数**；判断一个序列是否合法的必杀口诀：**某元素出栈后，比它先入栈且尚未出栈的元素必须按逆序出栈**。",
+        "formula": "C_n = \\frac{1}{n+1}\\binom{2n}{n}"
+      },
+      {
+        "title": "队列（FIFO）与循环队列核心公式",
+        "body": "队尾进（`EnQueue`）、队头出（`DeQueue`）。用顺序存储实现队列会出现『假溢出』，因此必须用取模 `%` 构成**循环队列**（牺牲 1 个单元区分空与满）：",
+        "formula": "\\text{队空: } front == rear;\\quad \\text{队满: } (rear+1)\\%M == front;\\quad \\text{长度: } (rear - front + M)\\%M"
+      },
+      {
+        "title": "为什么滑窗限流必须用 deque 而不是 list？",
+        "body": "在 D.I.O 的 `check_rate_limit` 里，每个时间戳只会**入队一次、出队一次**。`collections.deque` 底层是分块双向链表，队头 `popleft()` 和队尾 `append()` 都是 $O(1)$，所以 $N$ 次请求总耗时严格 $O(N)$（均摊 $O(1)$）；换成 `list.pop(0)` 会退化成 $O(N^2)$！",
+        "formula": "\\text{均摊复杂度} = \\frac{N\\text{次入队} + \\le N\\text{次出队}}{N} = O(1)"
+      }
+    ],
+    "pitfalls": [
+      "循环队列计算元素个数忘记加 `MaxSize` 再取模：`(rear - front) % M` 在 C 语言里遇到 `rear < front` 会得到负数！",
+      "混淆『双端队列输出受限』与『输入受限』能产生的序列种类：做题一定画输入端/输出端示意图模拟！",
+      "对称矩阵压缩存储忘记区分行优先还是列优先、下标从 0 还是从 1 开始。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：循环队列入队与出队",
+      "c_code": "bool EnQueue(SqQueue &Q, ElemType x) {\n    if ((Q.rear + 1) % MaxSize == Q.front) return false; // 队满\n    Q.data[Q.rear] = x;\n    Q.rear = (Q.rear + 1) % MaxSize;\n    return true;\n}\nbool DeQueue(SqQueue &Q, ElemType &x) {\n    if (Q.rear == Q.front) return false; // 队空\n    x = Q.data[Q.front];\n    Q.front = (Q.front + 1) % MaxSize;\n    return true;\n}",
+      "py_title": "D.I.O 真实 Python 源码：deque 滑动窗口限流",
+      "py_code": "# backend/app/middleware_security.py L148-L172\nbucket = self._rate_buckets.get(key)  # collections.deque()\ncutoff = now - window_sec\nwhile bucket and bucket[0] <= cutoff:\n    bucket.popleft()                  # O(1) 队头淘汰过期时间戳\nif len(bucket) >= limit:\n    return False, retry_after\nbucket.append(now)                    # O(1) 队尾入队当前时间戳"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/middleware_security.py",
+        "symbol": "SecurityTracker.check_rate_limit()",
+        "start_line": 148,
+        "end_line": 172,
+        "mapping_type": "true_underlying",
+        "summary": "为每个 (ip, bucket) 维护一个单调递增的 deque 时间戳队列，每次请求先从队头 popleft() 清理滑窗外记录，再判断长度并从队尾 append(now)。",
+        "complexity": "均摊时间 O(1) / 请求，空间 O(限流阈值)。",
+        "future_repair": "v1.4 分布式场景下可换成 Redis ZSET/List 滑窗；单机本地内存 deque 已是最优实现。"
+      },
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "_ArticleHTMLParser (HTML 标签状态机)",
+        "start_line": 273,
+        "end_line": 308,
+        "mapping_type": "conceptual_analogy",
+        "summary": "解析博客 HTML 生成正文纯文本与 `<h2>` 导读锚点，监听 `handle_starttag` / `handle_endtag` 成对开闭标签，与括号匹配栈同源。",
+        "complexity": "线性一遍扫描 O(L)，L 为 HTML 字符长度。",
+        "future_repair": "v1.3 新增后台编辑器 Undo/Redo 双栈版本回滚，并升级 `_ArticleHTMLParser` 用显式栈支持 h2→h3→h4 嵌套目录树。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w2_ch3_sq",
+        "week": 2,
+        "title": "王道 3.1–3.2 栈、队列与循环队列 + 手演 deque 限流滑窗",
+        "deliverable": "6 个时间戳手演滑窗轨迹 + 实验室跑通 deque vs list 对比"
+      },
+      {
+        "id": "w3_ch3_apps",
+        "week": 3,
+        "title": "王道 3.3–3.4 括号匹配、中缀转后缀与矩阵压缩",
+        "deliverable": "手算中缀转后缀 2 题 + 理解 HTML 开闭标签匹配"
+      }
+    ],
+    "phd_review_prompts": [
+      "为什么滑动窗口限流比『每分钟整点清零计数器』更安全？（防止 00:59 和 01:01 突发两倍流量打穿）",
+      "如果我们给 D.I.O 后台 CMS 编辑器加『撤销/重做（Undo/Redo）』，双栈的状态转移规则是什么？"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "3.1",
+        "name": "栈（顺序栈、共享栈、链栈、合法出栈序列与卡特兰数）",
+        "wd": "书 p.63–76 (PDF 74–87)",
+        "yan": "书 p.44–48",
+        "stars": 3,
+        "focus": "合法出栈序列速判 + 共享栈判满 top0 + 1 == top1"
+      },
+      {
+        "code": "3.2",
+        "name": "队列（循环队列判空满/长度、链队、双端队列受限输出）",
+        "wd": "书 p.77–89 (PDF 88–100)",
+        "yan": "书 p.58–65",
+        "stars": 3,
+        "focus": "循环队列模运算与 D.I.O deque 滑窗限流"
+      },
+      {
+        "code": "3.3–3.4",
+        "name": "栈队列应用（括号匹配、中/后缀转换、递归）与矩阵压缩",
+        "wd": "书 p.90–108 (PDF 101–119)",
+        "yan": "书 p.48–54, 90–96",
+        "stars": 3,
+        "focus": "对称/三角/三对角矩阵一维映射下标手算"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：中缀转后缀 + 后缀求值（双栈核心必考）",
+        "prompt": "把 `3 + 4 * (2 - 1)` 转成后缀表达式并用操作数栈求值：",
+        "steps": [
+          "第 1 步（转后缀）：遇到数字直接输出；遇到 `(` 入栈；遇到 `)` 弹到 `(`；运算符弹出栈顶优先级 ≥ 自己的再入栈 → 得 `3 4 2 1 - * +`。",
+          "第 2 步（后缀求值）：扫到数字压栈 `[3, 4, 2, 1]`；遇 `-` 弹右操作数 `1` 和左操作数 `2` 得 `2-1=1` 压回 → `[3, 4, 1]`。",
+          "第 3 步（收尾）：遇 `*` 得 `4*1=4` → `[3, 4]`；遇 `+` 得 `3+4=7`！"
+        ],
+        "cloze_answer": "3 4 2 1 - * + ，结果 7"
+      },
+      {
+        "title": "例题 2：三对角矩阵压缩下标推导（408 真题高频）",
+        "prompt": "按行优先把 1-based 三对角矩阵 $A_{n\\times n}$ 的非零带状元素存入 0-based 数组 `B[]`，求 $A_{i,j}$ 下标 `k`。",
+        "steps": [
+          "第 1 步（数前面几行）：第 1 行只有 2 个元素，第 2 到第 i-1 行每行各有 3 个元素，共 2 + 3(i-2) = 3i - 4 个。",
+          "第 2 步（算本行偏移）：第 i 行的三个位置列号依次是 i-1、i、i+1，所以偏移量是 j - (i - 1) + 1 = j - i + 2（1-based）。",
+          "第 3 步（转为 0-based）：总数减 1 → k = (3i - 4) + (j - i + 2) - 1 = 2i + j - 3！"
+        ],
+        "cloze_answer": "k = 2i + j - 3 (0-based)"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "栈 vs 队列",
+        "a": "栈 (LIFO)：只在一端操作，用于递归/撤销/括号匹配",
+        "b": "队列 (FIFO)：尾进头出，用于缓冲/限流滑窗/BFS 层序",
+        "tip": "要『原路回退』用栈，要『排队先来先走』用队列"
+      },
+      {
+        "dim": "输入受限 vs 输出受限双端队列",
+        "a": "输入受限：一端进，两端都能出",
+        "b": "输出受限：两端都能进，仅一端出",
+        "tip": "4 个元素全排列 24 种，栈只能出 14 种，受限双端队列一般能出 22 种"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 经典：括号匹配检查（对应 D.I.O HTML 标签栈）",
+        "complexity": "时间 O(n)，最坏空间 O(n)",
+        "code": "bool BracketCheck(char str[], int len) {\n    SqStack S; InitStack(S);\n    for (int i = 0; i < len; i++) {\n        if (str[i]=='(' || str[i]=='[' || str[i]=='{') Push(S, str[i]);\n        else {\n            if (StackEmpty(S)) return false;\n            char top; Pop(S, top);\n            if ((str[i]==')' && top!='(') || (str[i]==']' && top!='[') || (str[i]=='}' && top!='{')) return false;\n        }\n    }\n    return StackEmpty(S);\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch4",
+    "order": 4,
+    "short_title": "第4章",
+    "title": "串与模式匹配（BF / KMP）",
+    "accent": "coral",
+    "wangdao_pages": "书 p.109–123（PDF p.120–134）",
+    "yan_pages": "书 p.70–83（PDF p.81–94；4.4 词索引表见 p.86）",
+    "out_of_scope_note": "408 大纲中 4.1 串的存储为星标熟悉，**核心重头戏就是 4.2 朴素模式匹配与 KMP 的 next / nextval 手算**！",
+    "mapping_badge": "概念同构 / 对比对象",
+    "dio_highlight": "catalog.py _score_and_match_row() 跨 39 篇 13 万字扫描子串；未来 v1.4 演进至严书 4.4.2 倒排词索引",
+    "viz_id": "ch4",
+    "story_hook": "用户在 D.I.O 资源中心搜索『多巴胺』，后端要在 39 篇共 13 万字的科普文章里找出所有出现位置并截取上下文摘录。在单篇文章里找子串，朴素匹配失配时会让主串指针反复『走回头路』，而 **KMP 算法**提前算出 `next[]` 表，让主串指针**一步都不回头**！但即使单篇匹配做到极致，只要文章涨到 500 篇，每搜一次还全扫所有正文依然会慢——这就引出了严蔚敏 4.4.2 的**词索引表（倒排索引）**。",
+    "core_concepts": [
+      {
+        "title": "朴素模式匹配（BF 算法）",
+        "body": "主串长 $n$、模式串长 $m$。一旦 `S[i] != T[j]`，主串指针回溯到 `i = i - j + 2`，模式串归位 `j = 1`。最坏情况（如 `S = aaaaaaab`, `T = aaab`）每次都在最后一位失配，复杂度退化为 $O(n \\cdot m)$。",
+        "formula": "T_{\\text{BF, worst}}(n,m) = O(n \\times m)"
+      },
+      {
+        "title": "KMP 算法核心：next[] 数组与永不回退的主串指针",
+        "body": "`next[j]` 的含义是：当模式串第 $j$ 位失配时，模式串应滑动到 `next[j]` 继续和当前主串 `S[i]` 比较（**主串 `i` 绝不回退！**）。\n1-based 下标记忆口诀：`next[1] = 0`，`next[2] = 1`，其余位 = **前面子串的最长相等真前后缀长度 + 1**。",
+        "formula": "T_{\\text{KMP}}(n,m) = O(n + m)"
+      },
+      {
+        "title": "nextval[] 终极优化（避免无意义的二次失配）",
+        "body": "如果模式串 `T[j] == T[next[j]]`，说明跳过去的新字符跟刚才失配的字符一模一样，肯定还会再失配！直接令 `nextval[j] = nextval[next[j]]` 一步跳到位。",
+        "formula": "nextval[j] = \\begin{cases} nextval[next[j]], & T[j] = T[next[j]] \\\\ next[j], & T[j] \\ne T[next[j]] \\end{cases}"
+      }
+    ],
+    "pitfalls": [
+      "把 1-based（王道/严书默认 `next[1]=0, next[2]=1`）和 0-based（Python/部分题干 `next[0]=-1`）混在一起算！看清题干起始下标是拿分第一铁律！",
+      "求最长相等前后缀时把**整个子串本身**算进去了：必须是**真**前后缀（不能等于原串长度）！",
+      "误以为用了 KMP 就能解决 10 万篇文章的搜索引擎速度问题：KMP 解决的是**单篇长文本匹配**，海量文档搜索必须用**倒排词索引**。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：KMP 匹配主循环（1-based）",
+      "c_code": "int Index_KMP(SString S, SString T, int next[]) {\n    int i = 1, j = 1;\n    while (i <= S.length && j <= T.length) {\n        if (j == 0 || S.ch[i] == T.ch[j]) {\n            ++i; ++j;          // 匹配成功，双指针前进\n        } else {\n            j = next[j];       // 失配：主串 i 绝不回退！\n        }\n    }\n    return (j > T.length) ? (i - T.length) : 0;\n}",
+      "py_title": "D.I.O 真实 Python 源码：跨文档关键词打分与摘录",
+      "py_code": "# backend/app/catalog.py L812-L847\nfor term in terms:\n    if term in t_low:  score += 12   # 标题命中高权重\n    if term in b_low:  score += min(10, b_low.count(term) * 2)\n# 注意：Python C 底层用改良 Two-Way/BMH 串匹配，\n# 但外层仍要遍历全部 N 篇文章 -> v1.4 演进为倒排索引"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "_score_and_match_row()",
+        "start_line": 812,
+        "end_line": 847,
+        "mapping_type": "conceptual_analogy",
+        "summary": "把搜索词按空格拆成多词 `terms`，分别在标题、摘要、章节标题和正文中执行子串包含与频次统计打分。",
+        "complexity": "单篇匹配接近线性，但全表每次请求扫描所有正文，总耗时 O(N·L)。",
+        "future_repair": "v1.4 修补：构建倒排词索引（PostgreSQL GIN `tsvector` 或词索引表），只对命中候选集打分。"
+      },
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "_extract_snippet()",
+        "start_line": 329,
+        "end_line": 344,
+        "mapping_type": "conceptual_analogy",
+        "summary": "用 `low.find(t)` 找到关键词在正文中的首次匹配下标，向前退 28 字、向后延 100 字截取搜索高亮摘录。",
+        "complexity": "单篇正文子串定位 O(L)。",
+        "future_repair": "配合预计算 `plain_text` 列避免每次搜索重复解析 HTML。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w3_ch4_kmp",
+        "week": 3,
+        "title": "王道 4.2 手算 3 组 next & nextval + 实测 D.I.O 13 万字倒排索引加速",
+        "deliverable": "3 组 KMP 手算纸面推导 + 实验室真实倒排词索引测速报告"
+      }
+    ],
+    "phd_review_prompts": [
+      "为什么 408 重点考 KMP，而 Python/数据库在多文章检索里更依赖倒排索引（Inverted Index）？两者解决的分别是什么维度的问题？",
+      "如果我们在 D.I.O 搜索框做『输入“多巴”立刻下拉提示“多巴胺”“多巴胺调控”』，应该用什么数据结构？（Trie 键树）"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "4.1",
+        "name": "串的定义与定长/堆分配/块链存储（★了解）",
+        "wd": "书 p.109–111 (PDF 120–122)",
+        "yan": "书 p.70–78",
+        "stars": 1,
+        "focus": "区分空串与空格串；了解块链存储密度概念"
+      },
+      {
+        "code": "4.2",
+        "name": "朴素模式匹配（BF）与 KMP 算法（next & nextval 手算）",
+        "wd": "书 p.112–123 (PDF 123–134)",
+        "yan": "书 p.79–86",
+        "stars": 3,
+        "focus": "绝对核心！熟练手算 1-based / 0-based 的 next 与 nextval；理解严书 4.4.2 词索引表"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：1 分钟零失误手算 `next` 与 `nextval` 通用法",
+        "prompt": "求 1-based 模式串 `T = \"abcaabbabcab\"` 前 7 位 `abcaabb` 的 `next[1..7]` 与 `nextval[1..7]`：",
+        "steps": [
+          "第 1 步（固定前两位）：next[1]=0, next[2]=1（永不变）。",
+          "第 2 步（求最长相等真前后缀+1）：j=3(ab)→1；j=4(abc)→1；j=5(abca) 前后有'a'→2；j=6(abcaa) 仍有'a'→2；j=7(abcaab) 前后有'ab'→3。得 next = [0,1,1,1,2,2,3]。",
+          "第 3 步（从左到右刷 nextval）：比较 T[j] 与 T[next[j]]：j=4('a'==T[1])→0；j=5('a'!=T[2]='b')→2；j=6('b'==T[2])→1；j=7('b'!=T[3]='c')→3。得 nextval = [0,1,1,0,2,1,3]。"
+        ],
+        "cloze_answer": "next=[0,1,1,1,2,2,3], nextval=[0,1,1,0,2,1,3]"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "BF 朴素匹配 vs KMP",
+        "a": "BF：失配时主串 i 回退 i-j+2，最坏 O(nm)",
+        "b": "KMP：主串 i 绝不回退，最坏严格 O(n+m)",
+        "tip": "KMP 仅在模式串内部有重复子串时显著快于 BF"
+      },
+      {
+        "dim": "单篇串匹配 vs 倒排词索引",
+        "a": "KMP：解决『在 1 篇长文里找 1 个词』",
+        "b": "倒排索引：解决『在 10,000 篇文章里瞬间定位含该词的 10 篇』",
+        "tip": "D.I.O v1.4 搜索优化升级的就是倒排词索引"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 标准：计算 next 与 nextval 数组（1-based）",
+        "complexity": "时间 O(m)，空间 O(m)",
+        "code": "void get_next(SString T, int next[]) {\n    int i = 1, j = 0;\n    next[1] = 0;\n    while (i < T.length) {\n        if (j == 0 || T.ch[i] == T.ch[j]) { ++i; ++j; next[i] = j; }\n        else j = next[j];\n    }\n}\nvoid get_nextval(SString T, int next[], int nextval[]) {\n    nextval[1] = 0;\n    for (int j = 2; j <= T.length; j++)\n        nextval[j] = (T.ch[j] == T.ch[next[j]]) ? nextval[next[j]] : next[j];\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch5",
+    "order": 5,
+    "short_title": "第5章",
+    "title": "树、二叉树与并查集",
+    "accent": "mint",
+    "wangdao_pages": "书 p.124–193（PDF p.135–204）",
+    "yan_pages": "书 p.118–148（PDF p.129–159）",
+    "out_of_scope_note": "408 超级核心大章！必考：二叉树性质、四种遍历与还原、线索二叉树、树/森林与二叉树互转（孩子兄弟法）、哈夫曼树 WPL、并查集路径压缩。",
+    "mapping_badge": "概念同构（DOM 树 / 净化裁剪）+ 未来树结构升级",
+    "dio_highlight": "catalog.py sanitize_blog_html() (nh3 DOM 树先序净化裁剪) 与未来 v1.4 多级专题分类树 / 嵌套导读目录",
+    "viz_id": "ch5",
+    "story_hook": "你在 D.I.O 后台编辑一篇科普文章，如果有人恶意粘贴了一段 `<script>alert(1)</script>`，后端 `nh3` 净化器怎么精准删掉它又不伤及正常段落？因为整个 HTML 文档在计算机眼里根本不是一条直线，而是一棵**多叉树（DOM 树）**！净化器沿着树做**先序遍历**，遇到黑名单标签节点就把整棵危险子树直接剪掉！",
+    "core_concepts": [
+      {
+        "title": "二叉树黄金性质（选择题秒杀公式）",
+        "body": "设度为 0（叶子）、度为 1、度为 2 的结点数分别为 $n_0, n_1, n_2$，总结点数 $n = n_0 + n_1 + n_2$，总边数 $n - 1 = n_1 + 2n_2$，联立立得万能公式：\n**任何非空二叉树中，叶子结点永远比度为 2 的结点多 1 个！**",
+        "formula": "n_0 = n_2 + 1;\\quad \\text{完全二叉树高 } h = \\lfloor \\log_2 n \\rfloor + 1"
+      },
+      {
+        "title": "四种遍历、递归调用栈与唯一还原",
+        "body": "**先序（根左右）、中序（左根右）、后序（左右根）**底层本质都是**深度优先 + 递归调用栈**；**层序**依赖**队列**。\n重要定理：**必须有中序遍历**，再配先序 / 后序 / 层序之一，才能唯一确定一棵二叉树（先序+后序不能唯一确定！）。",
+        "formula": "\\text{先序定根} + \\text{中序分左右} \\implies \\text{唯一二叉树}"
+      },
+      {
+        "title": "孩子兄弟法、哈夫曼树与并查集",
+        "body": "1. **孩子兄弟法**：左指针指第一个孩子，右指针指下一个兄弟——任何多叉树/森林都能无损转成二叉树！\n2. **哈夫曼树**：每次选权值最小的两棵合并，带权路径长度 $WPL$ 最小，生成无歧义**前缀编码**。\n3. **并查集**：双亲数组表示集合，**按秩合并 + 路径压缩**让 `Find/Union` 接近 $O(1)$。",
+        "formula": "WPL = \\sum_{i=1}^{k} w_i \\cdot l_i"
+      }
+    ],
+    "pitfalls": [
+      "误以为『先序 + 后序』可以唯一确定二叉树：当某节点只有一个孩子时，先序和后序无法区分它是左孩子还是右孩子！",
+      "手算哈夫曼树 WPL 时把**非叶子节点**也算了进去，或者把**结点层数**当成了**路径边数**（根到根路径长度为 0，不是 1！）。",
+      "树转二叉树后，**根结点一定没有右子树**（因为整棵树只有一个根，没有右兄弟）；森林转二叉树才有右子树。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：先序遍历与递归求树高",
+      "c_code": "void PreOrder(BiTree T) {\n    if (T != NULL) {\n        visit(T);            // 1. 先访问根\n        PreOrder(T->lchild); // 2. 递归左子树 (压栈)\n        PreOrder(T->rchild); // 3. 递归右子树 (压栈)\n    }\n}\nint TreeHeight(BiTree T) {\n    if (!T) return 0;\n    int L = TreeHeight(T->lchild);\n    int R = TreeHeight(T->rchild);\n    return (L > R ? L : R) + 1;\n}",
+      "py_title": "D.I.O 真实 Python 源码：nh3 树级白名单净化防 XSS",
+      "py_code": "# backend/app/catalog.py L175-L187\ndef sanitize_blog_html(raw_html: str) -> str:\n    # nh3 (Rust html5ever) 将 HTML 解析为 DOM 多叉树，\n    # 先序遍历所有节点，仅保留 ALLOWED_HTML_TAGS 白名单，\n    # 遇到 <script>/<iframe> 等危险节点直接裁剪整棵子树！\n    return nh3.clean(raw_html, tags=ALLOWED_HTML_TAGS, attributes=ALLOWED_HTML_ATTRS)"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "sanitize_blog_html()",
+        "start_line": 175,
+        "end_line": 187,
+        "mapping_type": "conceptual_analogy",
+        "summary": "调用 `nh3.clean()` 对博客正文 HTML 做基于 DOM 树的白名单净化，彻底防御存储型 XSS（远比正则替换安全）。",
+        "complexity": "树遍历每个 DOM 节点一次，时间 O(节点数 + 文本长度)。",
+        "future_repair": "v1.4 用多叉树（孩子兄弟法/父指针法）重构多级 ADHD 专题分类树与 h2→h3→h4 嵌套目录树。"
+      },
+      {
+        "file": "frontend/workbench/dio-home-demo-v1.2/resources/blog-dynamic.js",
+        "symbol": "initBlogArticle() DOM 挂载与目录渲染",
+        "start_line": 265,
+        "end_line": 345,
+        "mapping_type": "conceptual_analogy",
+        "summary": "前端将后端净化后的正文安全渲染进文章 DOM 容器，并把 `toc` 列表挂载到侧边栏导读节点下。",
+        "complexity": "线性挂载 DOM 节点 O(节点数)。",
+        "future_repair": "升级为支持多层级折叠的树形目录导航组件。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w4_ch5_bt",
+        "week": 4,
+        "title": "王道 5.1–5.3 二叉树性质、递归调用栈、4 种遍历与线索二叉树",
+        "deliverable": "手画递归调用栈展开图 + 4 种遍历还原练习"
+      },
+      {
+        "id": "w5_ch5_forest",
+        "week": 5,
+        "title": "王道 5.4–5.5 森林转换、哈夫曼树与并查集 + 设计 D.I.O 分类树",
+        "deliverable": "哈夫曼 WPL 手算 + D.I.O 3 层 ADHD 专题树设计草图"
+      }
+    ],
+    "phd_review_prompts": [
+      "为什么防御 HTML XSS 攻击绝不能只用正则表达式替换 `<script>`，而必须像 `nh3` 一样先解析成 DOM 树再按节点遍历白名单裁剪？",
+      "如果要给 D.I.O 的科普文章设计『多级专题目录树』，在数据库表里用 `parent_id`（双亲表示法）和在前端渲染用嵌套 `children`（孩子表示法）怎么互相转换？"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "5.1–5.2",
+        "name": "树与二叉树概念、满/完全二叉树性质与存储",
+        "wd": "书 p.124–140 (PDF 135–151)",
+        "yan": "书 p.118–128",
+        "stars": 3,
+        "focus": "n₀ = n₂ + 1、完全二叉树叶子数 ⌈n/2⌉、数组下标父子换算"
+      },
+      {
+        "code": "5.3",
+        "name": "四种遍历、由遍历还原树、中序线索二叉树",
+        "wd": "书 p.141–167 (PDF 152–178)",
+        "yan": "书 p.129–134",
+        "stars": 3,
+        "focus": "递归栈帧展开、非递归遍历、线索二叉树前驱后继查找"
+      },
+      {
+        "code": "5.4–5.5",
+        "name": "树与森林转换（孩子兄弟法）、哈夫曼树与并查集",
+        "wd": "书 p.168–193 (PDF 179–204)",
+        "yan": "书 p.135–148",
+        "stars": 3,
+        "focus": "WPL 速算、森林转二叉树空指针数、并查集路径压缩与按秩合并"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：由『后序 + 中序』还原二叉树",
+        "prompt": "已知中序 `D B E A F C`，后序 `D E B F C A`，求先序序列。",
+        "steps": [
+          "第 1 步（后序最末定根）：后序最后一个字符 `A` 必是根！",
+          "第 2 步（中序切左右）：`A` 左边是 `D B E`（3 个），右边是 `F C`（2 个）。切分后序：`[D E B]` 与 `[F C]`。",
+          "第 3 步（递归还原）：左根 `B`（左 `D` 右 `E`），右根 `C`（左 `F` 无右）→ 先序 `A B D E C F`！"
+        ],
+        "cloze_answer": "先序 A B D E C F"
+      },
+      {
+        "title": "例题 2：并查集路径压缩手算",
+        "prompt": "数组 `S = [-1, 0, 1, 2, 3]`（4→3→2→1→0 一条链），执行带路径压缩的 `Find(S, 4)` 后数组变成什么？",
+        "steps": [
+          "第 1 步（顺双亲找根）：4→3→2→1→0，根是 0（S[0] < 0）。",
+          "第 2 步（回溯拍扁）：把沿途经过的 4、3、2、1 的双亲全部直接改为根 0！",
+          "第 3 步（结果）：`S = [-1, 0, 0, 0, 0]`，树高瞬间从 5 压成 2！"
+        ],
+        "cloze_answer": "S = [-1, 0, 0, 0, 0]"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "中序线索 vs 先/后序线索",
+        "a": "中序线索树：找前驱和后继都不需要父指针，最方便",
+        "b": "后序线索树：找后继若遇无线索且是右子树时必须回找双亲",
+        "tip": "408 常考『后序线索二叉树找后继仍需栈或三叉链表』"
+      },
+      {
+        "dim": "先根/后根 vs 二叉树遍历",
+        "a": "树/森林的先根遍历 = 对应二叉树的先序遍历",
+        "b": "树/森林的后根遍历 = 对应二叉树的中序遍历",
+        "tip": "口诀：先根对先序，后根对中序！"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 必背大题模板：层序遍历 + 统计树高 / WPL",
+        "complexity": "时间 O(n)，空间 O(n)",
+        "code": "int WPL_PreOrder(BiTree root, int depth) {\n    if (!root) return 0;\n    if (!root->lchild && !root->rchild) return root->weight * depth;\n    return WPL_PreOrder(root->lchild, depth + 1) + WPL_PreOrder(root->rchild, depth + 1);\n}\n// 并查集 Find (带路径压缩)\nint Find(int S[], int x) {\n    int root = x;\n    while (S[root] >= 0) root = S[root];\n    while (x != root) { int t = S[x]; S[x] = root; x = t; }\n    return root;\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch6",
+    "order": 6,
+    "short_title": "第6章",
+    "title": "图、遍历与经典图论算法",
+    "accent": "rose",
+    "wangdao_pages": "书 p.194–263（PDF p.205–274）",
+    "yan_pages": "书 p.156–192（PDF p.167–203）",
+    "out_of_scope_note": "注意王道 PDF 书签第 6 章指到 p.206，但正文其实从 PDF p.205（书 p.194）就开始了。必考：邻接矩阵/邻接表、BFS/DFS、Prim/Kruskal、Dijkstra/Floyd、拓扑排序与关键路径。",
+    "mapping_badge": "真底层同源",
+    "dio_highlight": "scripts/sync_v12_frontend.py 用 deque + seen 跑标准有向有环图 BFS；v2.0 对接知幻 Graphify 做 ADHD 知识图谱",
+    "viz_id": "ch6",
+    "story_hook": "你同步队友知幻的网站 `ssevn.online/workbench/` 时，`index.html` 链接到 `resources.html`，而 `resources.html` 顶栏又链接回 `index.html`——它们形成了一个**有向环**！如果爬虫傻傻地顺着链接一直爬，就会永远死循环。打开 `scripts/sync_v12_frontend.py`，你会看到最纯粹的 408 教科书级 **广度优先搜索（BFS）**：用 `queue = deque()` 按层探索，用 `seen = set()` 破环防死循环！",
+    "core_concepts": [
+      {
+        "title": "邻接矩阵 vs 邻接表（空间与查边取舍）",
+        "body": "顶点数 $|V|$，边数 $|E|$。\n- **邻接矩阵**：空间 $O(|V|^2)$，查两顶点有无边 $O(1)$，适合**稠密图**。\n- **邻接表**：空间 $O(|V|+|E|)$，遍历某顶点所有邻居只需 $O(\\text{度})$，适合像网页链接/知识图谱这样的**稀疏图**。",
+        "formula": "\\text{BFS/DFS 时间: 邻接表 } O(|V|+|E|),\\; \\text{邻接矩阵 } O(|V|^2)"
+      },
+      {
+        "title": "BFS 防重复入队的 408 高频考坑！",
+        "body": "在 BFS 里，**『出队时才标记 visited』vs『入队前立刻标记 visited』**有巨大区别！如果顶点 A 和 B 同时指向 C：\n- **出队才标记（D.I.O 当前脚本写法）**：C 会被 A 和 B 重复塞进队列 2 次，浪费队列空间；\n- **入队前立刻标记（408 标准写法）**：每个顶点严格只入队 1 次！你可以直接在右侧仿真器一键切换亲眼对比！",
+        "formula": "\\text{BFS 天然求出无权图单源最短路径（最少跳数）}"
+      },
+      {
+        "title": "五大经典图算法速查",
+        "body": "1. **最小生成树**：Prim（加点法 $O(|V|^2)$ 适合稠密图）vs Kruskal（加边法+并查集 $O(|E|\\log|E|)$ 适合稀疏图）。\n2. **最短路径**：BFS（无权图）、Dijkstra（非负权单源 $O(|V|^2)$，**不能处理负权边！**）、Floyd（全源 $O(|V|^3)$，可处理负权边但不能有负权回路）。\n3. **DAG 应用**：AOV 网**拓扑排序**（不断删入度为 0 的点，可判环）与 AOE 网**关键路径**。",
+        "formula": "\\text{拓扑序列顶点数} < |V| \\iff \\text{有向图存在环}"
+      }
+    ],
+    "pitfalls": [
+      "忘记 BFS 必须在**入队时**（而非出队时）标记 `visited[w] = true`，导致同一节点反复入队，甚至在极端图上队列爆内存。",
+      "把 Dijkstra 用在带**负权边**的图上：一旦选定最小距离点加入已确定集合，后面绕负权边变短的路不会被重新修正。",
+      "误以为无向连通图的 BFS/DFS 生成树一定唯一：邻接表边顺序不同，遍历序列与生成树都可能不同。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：标准 BFS（入队即标记 visited）",
+      "c_code": "void BFS(Graph G, int v) {\n    visit(v); visited[v] = TRUE;       // 先标记，再入队！\n    EnQueue(Q, v);\n    while (!IsEmpty(Q)) {\n        DeQueue(Q, u);\n        for (w = FirstNeighbor(G, u); w >= 0; w = NextNeighbor(G, u, w)) {\n            if (!visited[w]) {\n                visit(w); visited[w] = TRUE; // 入队前立刻标记，绝不重复入队\n                EnQueue(Q, w);\n            }\n        }\n    }\n}",
+      "py_title": "D.I.O 真实 Python 源码：sync_v12_frontend.py 爬虫 BFS",
+      "py_code": "# scripts/sync_v12_frontend.py L119-L185\nqueue = deque(SEED_PAGES)\nseen: set[str] = set()\nwhile queue:\n    url_path = queue.popleft()\n    if url_path in seen:         # 破环防死循环！(思考：若改在入队前标记会怎样？)\n        continue\n    seen.add(url_path)\n    for ref in extract_links(content):\n        if ref not in seen:\n            queue.append(ref)"
+    },
+    "code_anchors": [
+      {
+        "file": "scripts/sync_v12_frontend.py",
+        "symbol": "main() 有向有环图 BFS 同步循环",
+        "start_line": 114,
+        "end_line": 186,
+        "mapping_type": "true_underlying",
+        "summary": "把上游网站每个页面与静态资源视作图顶点，链接引用视作有向边，用 `deque` + `seen` 执行标准 BFS 抓取全部可达文件并防止循环引用死循环。",
+        "complexity": "时间与空间均为 O(|V| + |E|)，但因出队才记 seen，队列可能出现少量重复 URL。",
+        "future_repair": "微优化：改为入队前立刻 `enqueued.add(ref)` 杜绝队列冗余；v2.0 扩展为 ADHD 症状-文章-工具知识图谱（对齐知幻 Graphify）。"
+      },
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "get_article_detail() 相关文章推荐",
+        "start_line": 1011,
+        "end_line": 1030,
+        "mapping_type": "conceptual_analogy",
+        "summary": "当前仅通过同 `blog_kind` 或 `ages` 交集做 1 跳扁平推荐；未来可演进为带权无向图 2 跳 BFS 语义推荐。",
+        "complexity": "当前 O(N) 遍历比较标签交集。",
+        "future_repair": "v2.0 建邻接表存储『文章 ↔ 症状维度 ↔ 专注工具』带权关系图，按 BFS 距离与边权重做精准推荐。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w6_ch6_graph",
+        "week": 6,
+        "title": "王道第 6 章图存储、BFS/DFS、MST、最短路与拓扑排序 + 追踪爬虫 BFS",
+        "deliverable": "5 大图算法标准手算例题 + sync_v12_frontend.py 破环追踪与入队标记改进分析"
+      }
+    ],
+    "phd_review_prompts": [
+      "我仔细读了 `scripts/sync_v12_frontend.py` 第 134 行，发现它是在出队时才把 `url_path` 加进 `seen`，在网页互相引用密集时会导致同一个 URL 重复进队——如果改成入队前就标记 `seen`，是不是更符合标准 BFS？",
+      "看到知幻工作台里有 `Graphify`，如果未来 D.I.O 做『自测高分症状 → 推荐科普文章与训练工具』的图谱，用邻接表 + 2 跳 BFS 是否比全量遍历更合适？"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "6.1–6.2",
+        "name": "图基本概念与四大存储（邻接矩阵/邻接表/十字链表/多重表）",
+        "wd": "书 p.194–213 (PDF 205–224)",
+        "yan": "书 p.156–168",
+        "stars": 3,
+        "focus": "无向/有向图连通边数极值；邻接矩阵 A^k 含义；邻接表空间与度复杂度"
+      },
+      {
+        "code": "6.3",
+        "name": "图的遍历（BFS / DFS 与生成树、判连通/判环）",
+        "wd": "书 p.214–223 (PDF 225–234)",
+        "yan": "书 p.169–173",
+        "stars": 3,
+        "focus": "BFS 入队标记防重；对应 D.I.O sync_v12_frontend.py 实景剖析"
+      },
+      {
+        "code": "6.4",
+        "name": "图的应用（Prim/Kruskal、Dijkstra/Floyd、拓扑排序与关键路径）",
+        "wd": "书 p.224–263 (PDF 235–274)",
+        "yan": "书 p.174–192",
+        "stars": 3,
+        "focus": "五大经典算法手算步骤、复杂度与限制条件（如 Dijkstra 不能有负权边）"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：AOE 关键路径核心计算（ve / vl / e / l）",
+        "prompt": "如何快速判断一条活动边 `<u, v>`（权值 w）是不是关键活动？",
+        "steps": [
+          "第 1 步（正向拓扑算事件最早 ve）：从源点开始 `ve[v] = max(ve[u] + w)`（取所有前驱最大值）。",
+          "第 2 步（逆向拓扑算事件最迟 vl）：从汇点开始 `vl[u] = min(vl[v] - w)`（取所有后继最小值）。",
+          "第 3 步（求活动余量）：活动最早 `e = ve[u]`，最迟 `l = vl[v] - w`，**当且仅当 `l - e == 0` 时为关键活动！**"
+        ],
+        "cloze_answer": "ve 取 max，vl 取 min，l - e == 0 即关键活动"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "Prim vs Kruskal",
+        "a": "Prim：加点法 O(|V|²)，适合稠密图",
+        "b": "Kruskal：加边法 + 并查集 O(|E|log|E|)，适合稀疏图",
+        "tip": "边权互不相等时 MST 唯一"
+      },
+      {
+        "dim": "BFS vs Dijkstra vs Floyd",
+        "a": "BFS：无权图单源最短路 O(|V|+|E|)",
+        "b": "Dijkstra：非负权单源 O(|V|²)；Floyd：允许负权(无负环)全源 O(|V|³)",
+        "tip": "见到负权边立刻排除 Dijkstra！"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 标准：AOV 拓扑排序判环（队列法）",
+        "complexity": "邻接表时间 O(|V| + |E|)",
+        "code": "bool TopologicalSort(Graph G) {\n    InitQueue(Q);\n    for (int i = 0; i < G.vexnum; i++)\n        if (indegree[i] == 0) EnQueue(Q, i);\n    int count = 0;\n    while (!IsEmpty(Q)) {\n        DeQueue(Q, u); print[count++] = u;\n        for (ArcNode *p = G.vertices[u].firstarc; p; p = p->nextarc) {\n            int v = p->adjvex;\n            if (--indegree[v] == 0) EnQueue(Q, v);\n        }\n    }\n    return count == G.vexnum; // 小于顶点数则必有环！\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch7",
+    "order": 7,
+    "short_title": "第7章",
+    "title": "查找（折半 / AVL / B+ 树 / 散列表）",
+    "accent": "sky",
+    "wangdao_pages": "书 p.264–330（PDF p.275–341）",
+    "yan_pages": "书 p.214–262（PDF p.225–273；红黑树见王道 7.3.3）",
+    "out_of_scope_note": "红黑树在严蔚敏 2007 版中没有，务必以**王道 7.3.3** 为主！B 树/B+ 树与散列表装填因子 ASL 是 408 绝对重头戏。",
+    "mapping_badge": "真底层同源（数据库灵魂章）",
+    "dio_highlight": "models.py 复合 B+ 树索引 ix_catalog_status_type_sort(status, type, sort_order) + catalog.py 散列表去重",
+    "viz_id": "ch7",
+    "story_hook": "你有没有好奇过：为什么给 `catalog_items` 表加了一行 `Index('ix_catalog_status_type_sort', 'status', 'type', 'sort_order')`，数据库查几百万条文章也能在几毫秒内返回？因为数据库在磁盘上维护了一棵**矮胖的多路平衡查找树（B+ 树）**！非叶节点只放导航路标不放 15KB 正文，树高只有 2~3 层；叶子层还用双向链表手拉手排好序，直接顺着链表扫 6 条就收工！",
+    "core_concepts": [
+      {
+        "title": "折半查找与判定树（仅限有序顺序表！）",
+        "body": "每次跟中间元素 `mid = (low + high) / 2` 比较排除一半区间，时间 $O(\\log_2 n)$。**408 必考细节**：折半查找判定树是一棵平衡二叉排序树，且要求底层支持随机存取——**链表即使有序也不能做 $O(\\log n)$ 折半查找**！",
+        "formula": "\\text{判定树高 } h = \\lceil \\log_2(n+1) \\rceil,\\quad \\text{失败结点数} = n + 1"
+      },
+      {
+        "title": "B 树 vs B+ 树（数据库索引的终极答案）",
+        "body": "为什么 MySQL/PostgreSQL/SQLite 索引都选 B+ 树变体而不是红黑树或 B 树？\n1. **树极矮（磁盘 I/O 极少）**：B+ 树非叶节点不存整行记录，一页 4KB/16KB 能塞几百个键，百万行只需 3 层！\n2. **范围查询无敌**：所有叶子节点按索引键顺序用指针连成链表，查 `status='published' AND type='blog' ORDER BY sort_order` 直接顺链扫完，连排序都省了！",
+        "formula": "m\\text{阶 B 树非根非叶分支数} \\in [\\lceil m/2 \\rceil,\\, m],\\; \\text{关键字数} \\in [\\lceil m/2 \\rceil - 1,\\, m - 1]"
+      },
+      {
+        "title": "散列表（Hash Table）、冲突解决与装填因子",
+        "body": "通过哈希函数 `H(key)` 直接算出存储地址，理想查找 $O(1)$。冲突解决两大流派：**开放定址法（线性探测易聚集、平方探测）**与**拉链法**。平均查找长度 ASL 直接取决于**装填因子** $\\alpha$（记录数 / 表长），与记录总数 $n$ 无直接关系！",
+        "formula": "\\alpha = \\frac{\\text{表中记录数 } n}{\\text{散列表长度 } m}"
+      }
+    ],
+    "pitfalls": [
+      "忘记**最左前缀原则**：复合索引 `(status, type, sort_order)` 查 `WHERE status='published' AND type='blog'` 能命中索引，但单独查 `WHERE sort_order=10` 或 `WHERE summary LIKE '%专注%'` 会直接失效退化成全表 `SCAN`！",
+      "算散列表**查找失败的 ASL** 时把除数写成了元素个数 $n$：错！线性探测失败 ASL 的分母是**哈希函数可能映射到的槽位数 $p$**（如 `H(k)=k%7` 则分母是 7，即使表长是 11！）。",
+      "AVL 树旋转时 LR/RL 双旋方向搞反：LR 先对左孩子左旋再对根右旋，RL 先对右孩子右旋再对根左旋。"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：折半查找标准闭区间写法",
+      "c_code": "int Binary_Search(SSTable L, ElemType key) {\n    int low = 0, high = L.TableLen - 1, mid;\n    while (low <= high) {\n        mid = low + (high - low) / 2;  // 防整数溢出\n        if (L.elem[mid] == key) return mid;\n        else if (L.elem[mid] > key) high = mid - 1;\n        else low = mid + 1;\n    }\n    return -1;\n}",
+      "py_title": "D.I.O 真实 Python 源码：复合 B+ 树索引与散列表去重",
+      "py_code": "# backend/app/models.py L172-L174 (SQLite/PostgreSQL B-Tree 索引)\n__table_args__ = (\n    Index(\"ix_catalog_status_type_sort\", \"status\", \"type\", \"sort_order\"),\n)\n\n# backend/app/catalog.py L674 (Hash Table O(1) 幂等查重)\nexisting_keys = set(session.exec(select(CatalogItem.key)).all())\nif item[\"key\"] in existing_keys:  # 平均 O(1)!\n    continue"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/models.py",
+        "symbol": "CatalogItem & ix_catalog_status_type_sort",
+        "start_line": 169,
+        "end_line": 195,
+        "mapping_type": "true_underlying",
+        "summary": "定义唯一索引 `key` 与联合复合索引 `(status, type, sort_order)`，在本地实验台可直接跑 `EXPLAIN QUERY PLAN` 亲眼看到 `SEARCH USING INDEX`！",
+        "complexity": "点查与最左前缀范围查 O(log_m N)；但 `ages_json`/`scenes_json` 为文本串，无法走索引。",
+        "future_repair": "v1.3 拆出规范化标签关联表 `catalog_item_tags(item_id, tag_type, tag_value)` 建立联合索引。"
+      },
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "import_static_catalog_into_db() 散列查重",
+        "start_line": 662,
+        "end_line": 685,
+        "mapping_type": "true_underlying",
+        "summary": "先一次性把数据库已有 `key` 放进 Python `set`（散列表），导入循环内用 `in existing_keys` 以 O(1) 完成幂等跳过。",
+        "complexity": "建表与全部查重总计 O(N + M)，避免 O(N·M) 嵌套扫描。",
+        "future_repair": "已是最优散列查重，可顺便在实验台实测 `set` vs `list` 加速比！"
+      },
+      {
+        "file": "backend/app/services.py",
+        "symbol": "build_analytics_dashboard() 散列归桶计数",
+        "start_line": 640,
+        "end_line": 659,
+        "mapping_type": "true_underlying",
+        "summary": "用 `defaultdict(int)` 散列表对海量交互事件按 `event_name`、`scene`、`target_id` 一遍扫描 O(1) 累加计数。",
+        "complexity": "统计汇总严格线性 O(N)。",
+        "future_repair": "紧随其后的 `top_targets` 排序可在 v2.0 升级为小顶堆 Top-K。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w7_ch7_bst_avl",
+        "week": 7,
+        "title": "王道 7.1–7.3 折半判定树、BST、AVL 四种旋转与红黑树直觉",
+        "deliverable": "AVL 四旋转手绘卡 + 8 条假资源折半 vs 线性比较次数表"
+      },
+      {
+        "id": "w8_ch7_btree_hash",
+        "week": 8,
+        "title": "王道 7.4–7.5 B 树分裂、B+ 树与散列表 + 实测 SQLite EXPLAIN QUERY PLAN",
+        "deliverable": "在实验台跑完 5 条真实 EXPLAIN SQL 并写出索引命中原因"
+      }
+    ],
+    "phd_review_prompts": [
+      "我用 `EXPLAIN QUERY PLAN` 实测了 `dio_v12.db`：查 `WHERE status='published' AND type='blog' ORDER BY sort_order` 确实走了 `ix_catalog_status_type_sort` 且没有 `TEMP B-TREE`，但查 `ages_json LIKE '%adult%'` 就没法走索引——未来把标签拆成关联表是不是最稳的升级方案？",
+      "为什么说红黑树适合放在内存里（如 C++ `std::map`），而磁盘数据库几乎清一色采用 B+ 树？"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "7.1–7.2",
+        "name": "顺序查找、折半查找判定树与分块查找（ASL 手算）",
+        "wd": "书 p.264–278 (PDF 275–289)",
+        "yan": "书 p.214–226",
+        "stars": 3,
+        "focus": "折半查找成功/失败 ASL；分块查找块长 √n 最优"
+      },
+      {
+        "code": "7.3",
+        "name": "BST 二叉排序树、AVL 平衡旋转、红黑树（王道独有！）",
+        "wd": "书 p.279–303 (PDF 290–314)",
+        "yan": "书 p.227–237 (无红黑树)",
+        "stars": 3,
+        "focus": "AVL 四种旋转 LL/RR/LR/RL；红黑树四口诀与黑高"
+      },
+      {
+        "code": "7.4–7.5",
+        "name": "B 树分裂合并、B+ 树与散列表（冲突处理与失败 ASL）",
+        "wd": "书 p.304–330 (PDF 315–341)",
+        "yan": "书 p.238–262",
+        "stars": 3,
+        "focus": "对应 D.I.O 复合 B+ 树索引与 Python set/dict 散列表"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：5 阶 B 树插入分裂手演",
+        "prompt": "向 5 阶 B 树的某叶结点 `[10, 20, 30, 40]` 中插入关键字 `25` 会发生什么？",
+        "steps": [
+          "第 1 步（定位插入）：排好序变成 `[10, 20, 25, 30, 40]`，共 5 个关键字，超出上限 m-1 = 4！",
+          "第 2 步（中间上移分裂）：挑正中间第 ⌈5/2⌉ = 3 个关键字 **`25`** 上移插入父结点。",
+          "第 3 步（左右拆成两结点）：左裂为 `[10, 20]`，右裂为 `[30, 40]`，均满足最少 ⌈5/2⌉ - 1 = 2 个关键字要求！"
+        ],
+        "cloze_answer": "25 上移父结点，拆为 [10,20] 与 [30,40]"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "B 树 vs B+ 树",
+        "a": "B 树：非叶结点也存数据，查找可能在中间层结束；k 关键字对应 k+1 分支",
+        "b": "B+ 树：数据全在叶子层且叶子连成链表，k 关键字对应 k 分支，范围查询与磁盘 I/O 完胜",
+        "tip": "现代数据库索引几乎全是 B+ 树"
+      },
+      {
+        "dim": "AVL 树 vs 红黑树",
+        "a": "AVL：严格高度平衡(|BF|≤1)，查极快但插删旋转多",
+        "b": "红黑树：最长路 ≤ 2×最短路，插删最多 2~3 次旋转，适合内存容器(C++ map)",
+        "tip": "读多写少选 AVL，频繁插删选红黑树"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 标准：二叉排序树（BST）查找与插入",
+        "complexity": "平均 O(log n)，退化单支树最坏 O(n)",
+        "code": "BSTNode* BST_Search(BiTree T, ElemType key) {\n    while (T != NULL && key != T->key) {\n        T = (key < T->key) ? T->lchild : T->rchild;\n    }\n    return T;\n}\nint BST_Insert(BiTree &T, ElemType k) {\n    if (T == NULL) { T = new BSTNode(k); return 1; }\n    if (k == T->key) return 0;\n    return (k < T->key) ? BST_Insert(T->lchild, k) : BST_Insert(T->rchild, k);\n}"
+      }
+    ]
+  },
+  {
+    "id": "ch8",
+    "order": 8,
+    "short_title": "第8章",
+    "title": "排序（稳定性 / 堆 Top-K / 外部排序）",
+    "accent": "amber",
+    "wangdao_pages": "书 p.331–392（PDF p.342–403）",
+    "yan_pages": "书 p.263–305（PDF p.274–316；计数排序见王道 8.5）",
+    "out_of_scope_note": "408 必背终极总表：各排序的**稳定性**、**最好/平均/最坏时间**、**空间复杂度**、**趟数特征**（每趟是否把至少 1 个元素放到最终位置！），以及**小顶堆求 Top-K** 和**外部多路归并**。",
+    "mapping_badge": "真底层同源",
+    "dio_highlight": "catalog.py 多键稳定排序 (type_rank, sort_order, key, id) 防分页漂移；services.py top_targets 升级小顶堆 Top-K",
+    "viz_id": "ch8",
+    "story_hook": "假如 D.I.O 资源中心有 3 篇文章 `sort_order` 全都是 `10`。如果只按 `sort_order` 排序且用了不稳定排序，第 1 页（每页 2 条）可能吐出 `[A, C]`，翻第 2 页时次序一变又吐出 `[C]`——用户看到重复卡片，文章 `B` 神秘消失！D.I.O 在 `catalog.py` 里显式加了唯一次级键 `(key, id)` 彻底消灭平局；而在 `services.py` 里求前 8 热门对象，未来数据暴涨后只需把全量排序换成**大小为 8 的小顶堆**！",
+    "core_concepts": [
+      {
+        "title": "排序稳定性与 408 必背口诀",
+        "body": "若相同关键字元素排序后相对顺序不变，称排序**稳定**。\n不稳定排序必背口诀：**『快些选堆』**（快速排序、希尔排序、简单选择排序、堆排序）；其余（直插、折半插、冒泡、归并、基数、计数）均**稳定**！Python 内置 `sort()` 使用 **Timsort**（归并 + 插入混合，**绝对稳定**）。",
+        "formula": "\\text{基于比较的排序下界} = \\Omega(n \\log_2 n)"
+      },
+      {
+        "title": "小顶堆求海量数据 Top-K（408 超级高频真题！）",
+        "body": "要在 100 万条记录里找最大的前 $K=8$ 名，**不要建大顶堆，而要建大小为 $K$ 的小顶堆！**\n堆顶永远是当前 8 强里的『守门员（最小值）』：新元素比堆顶小直接扔掉 $O(1)$；比堆顶大才替换堆顶并向下调整 $O(\\log_2 K)$！总时间 $O(N \\log_2 K)$，额外内存永远只占 $K$ 格！",
+        "formula": "\\text{建初始堆 } O(K) + \\text{扫描过滤 } O((N-K)\\log_2 K) = O(N \\log_2 K)"
+      },
+      {
+        "title": "外部排序与流式大数据导出",
+        "body": "当数据大到内存一次装不下（如十万条科研答卷导出 CSV），不能像当前 `export_records_csv()` 一样全塞进一个 `io.StringIO()` 内存字符串，而应采用**分批流式吐出**；若需全局有序，则按 408 **多路平衡归并（败者树 + 置换-选择排序）**减少磁盘 I/O 趟数。",
+        "formula": "\\text{归并趟数 } S = \\lceil \\log_k r \\rceil\\; (k\\text{路归并},\\, r\\text{个初始归并段})"
+      }
+    ],
+    "pitfalls": [
+      "把『找最大前 K 个』错选成建大顶堆：如果把全部 $N$ 个元素建成大顶堆需要 $O(N)$ 空间（内存装不下！），而大小为 $K$ 的**小顶堆**只需 $O(K)$ 空间即可边读边筛！",
+      "误以为『快排任何时候都是 $O(n\\log n)$』：当输入序列**已经基本有序**且每次选首元素作枢轴时，快排会退化成 $O(n^2)$ 最坏情况，递归栈深 $O(n)$！",
+      "忽视每趟能确定最终位置的排序：冒泡、简单选择、堆排序每趟必归位 1 个最值；快排每趟必归位 1 个枢轴；**直接插入和希尔排序在最后一趟前都不能保证任何元素在最终位置！**"
+    ],
+    "c_vs_python": {
+      "c_title": "408 教材 C 语言：小顶堆向下调整 HeadAdjust",
+      "c_code": "void MinHeapAdjust(ElemType A[], int k, int len) {\n    A[0] = A[k];                         // 暂存待下滤根结点\n    for (int i = 2 * k; i <= len; i *= 2) {\n        if (i < len && A[i] > A[i + 1]) i++; // 挑左右孩子中更小的\n        if (A[0] <= A[i]) break;         // 已满足小顶堆性质\n        A[k] = A[i]; k = i;              // 小孩子上移，继续向下筛选\n    }\n    A[k] = A[0];\n}",
+      "py_title": "D.I.O 真实 Python 源码：多键稳定排序 + v2.0 小顶堆 Top-8",
+      "py_code": "# 1) backend/app/catalog.py L897-L909: 显式次级键消灭平局\nmatched.sort(key=lambda r: (type_rank(r.type), r.sort_order, r.key, r.id))\n\n# 2) backend/app/services.py L656-L659 (当前全量排序 vs v2.0 小顶堆)\n# 现状: sorted(ev_targets.items(), key=lambda x: (-x[1], x[0]))[:8]  -> O(N log N)\n# 升级: heapq.nlargest(8, ev_targets.items(), key=lambda x: x[1])    -> O(N log 8)"
+    },
+    "code_anchors": [
+      {
+        "file": "backend/app/catalog.py",
+        "symbol": "list_public_catalog_items() 确定性多键排序",
+        "start_line": 897,
+        "end_line": 909,
+        "mapping_type": "true_underlying",
+        "summary": "使用 Python Timsort（稳定混合内排）按 `(type_rank, sort_order, key, id)` 多关键字排序，彻底杜绝相同 `sort_order` 引发的分页重复或漏项。",
+        "complexity": "时间 O(N log N)，Timsort 对基本有序数据可退化优化至 O(N)。",
+        "future_repair": "下推至 SQL `ORDER BY sort_order ASC, key ASC, id ASC` 保持完全一致的确定性顺序。"
+      },
+      {
+        "file": "backend/app/services.py",
+        "symbol": "build_analytics_dashboard() top_targets",
+        "start_line": 656,
+        "end_line": 659,
+        "mapping_type": "true_underlying",
+        "summary": "目前通过 `sorted(...)[:8]` 对全部交互目标做全量排序再截断前 8 名。",
+        "complexity": "时间 O(N log N)，额外空间 O(N)。",
+        "future_repair": "v2.0 改为 `heapq.nlargest(8, ...)` 小顶堆方案，在实验台可直接测出 60,000 目标下的加速比！"
+      },
+      {
+        "file": "backend/app/services.py",
+        "symbol": "export_records_csv()",
+        "start_line": 719,
+        "end_line": 821,
+        "mapping_type": "conceptual_analogy",
+        "summary": "当前一次性将所有表记录拼入内存 `io.StringIO()`；大样本科研导出时需升级为分批流式响应（外存处理思维）。",
+        "complexity": "空间 O(总导出字节数)，高并发大样本易触发容器 OOM。",
+        "future_repair": "v2.0 改为游标分批读取 + FastAPI `StreamingResponse` 流式导出。"
+      }
+    ],
+    "weeks": [
+      {
+        "id": "w9_ch8_sort",
+        "week": 9,
+        "title": "王道第 8 章全部排序手推、稳定性总表与小顶堆 Top-K 实测",
+        "deliverable": "手写默写排序总表 + 相同 sort_order 分页稳定性实验"
+      },
+      {
+        "id": "w10_diy_feature",
+        "week": 10,
+        "title": "独立实战周：亲手编写公开资源查询与稳定排序纯函数 + pytest 边界测试",
+        "deliverable": "独立代码 + 边界测试全绿 + 五层架构口述稿"
+      },
+      {
+        "id": "w11_repair_bench",
+        "week": 11,
+        "title": "408 二刷前半册 + 选修 1 项 D.I.O v1.3 微修补真实测速实验",
+        "deliverable": "第 1–5 章错题清零 + 性能加速对比报告"
+      },
+      {
+        "id": "w12_mock_defense",
+        "week": 12,
+        "title": "408 二刷后半册 + 盲测闭卷模拟 + 导出博士生复盘总册",
+        "deliverable": "盲测检验通关 + 完整 6 条式蒸馏笔记总册"
+      }
+    ],
+    "phd_review_prompts": [
+      "为什么在数据库分页里如果只写 `ORDER BY sort_order` 而不加唯一列 `id` 做次级排序键，在数据修改或并行扫描时会出现『第 1 页和第 2 页看到同一条卡片』的诡异 Bug？",
+      "在 `services.py` 计算前 8 名热门对象时，全量排序 `O(N log N)` 和小顶堆 `O(N log 8)` 在 50 条数据时几乎没差别，我们在多少样本量以上才值得做这个修补？"
+    ],
+    "syllabus_sections": [
+      {
+        "code": "8.1–8.3",
+        "name": "插入排序（直插/折半/希尔）与交换排序（冒泡/快速排序）",
+        "wd": "书 p.331–352 (PDF 342–363)",
+        "yan": "书 p.263–278",
+        "stars": 3,
+        "focus": "快排 Partition 每一趟手演 + 退化 O(n²) 条件"
+      },
+      {
+        "code": "8.4–8.5",
+        "name": "选择排序（简选/堆排序 Top-K）、归并排序、基数与计数排序",
+        "wd": "书 p.353–375 (PDF 364–386)",
+        "yan": "书 p.279–293 (无计数排序)",
+        "stars": 3,
+        "focus": "小顶堆求 Top-K、稳定性总表、建堆 O(n) 证明"
+      },
+      {
+        "code": "8.6–8.7",
+        "name": "内部排序总比较与外部排序（多路归并、败者树、置换-选择）",
+        "wd": "书 p.376–392 (PDF 387–403)",
+        "yan": "书 p.294–305",
+        "stars": 3,
+        "focus": "归并趟数 ⌈log_k r⌉、最佳归并树虚段补齐公式 (r-1)%(k-1)==0"
+      }
+    ],
+    "worked_examples": [
+      {
+        "title": "例题 1：快速排序第一趟 Partition 手算（严书双向填坑法）",
+        "prompt": "对数组 `[49, 38, 65, 97, 76, 13, 27]` 选首元素 `49` 作枢轴执行第一趟快排划分：",
+        "steps": [
+          "第 1 步（右指针左移找小）：`high` 停在 `27 < 49`，填入左坑 → `[27, 38, 65, 97, 76, 13, _]`。",
+          "第 2 步（左指针右移找大）：`low` 跳过 27, 38 停在 `65 > 49`，填入右坑 → `[27, 38, _, 97, 76, 13, 65]`。",
+          "第 3 步（交替收敛落坑）：`high` 找到 `13 < 49` 填左坑；`low` 找到 `97 > 49` 填右坑；`low==high` 放入枢轴 `49` → `[27, 38, 13, 49, 76, 97, 65]`！"
+        ],
+        "cloze_answer": "[27, 38, 13, 49, 76, 97, 65]"
+      }
+    ],
+    "confusable_pairs": [
+      {
+        "dim": "不稳定 4 大家 vs 稳定排序",
+        "a": "不稳定：快排、希尔、简选、堆排（『快些选堆』）",
+        "b": "稳定：直插、折半插、冒泡、归并、基数、计数、Timsort",
+        "tip": "分页多键排序必须稳定或带唯一次级键"
+      },
+      {
+        "dim": "建初始堆 vs 堆排序总时间",
+        "a": "自底向上建初始堆：严格 O(n)（不是 O(n log n)！）",
+        "b": "堆排序全过程（n-1 次弹出下滤）：O(n log n)",
+        "tip": "408 选择题极爱考『建堆复杂度是 O(n)』！"
+      }
+    ],
+    "c_templates": [
+      {
+        "name": "408 必背大题模板：快速排序 Partition 划分",
+        "complexity": "单趟 O(n)，平均总时间 O(n log n)，最坏 O(n²)",
+        "code": "int Partition(ElemType A[], int low, int high) {\n    ElemType pivot = A[low];\n    while (low < high) {\n        while (low < high && A[high] >= pivot) --high;\n        A[low] = A[high];\n        while (low < high && A[low] <= pivot) ++low;\n        A[high] = A[low];\n    }\n    A[low] = pivot;\n    return low;\n}"
+      }
+    ]
+  }
+]

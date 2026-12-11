@@ -1,0 +1,250 @@
+/* ============================================================
+   Code408 Studio — Authentic Google AI Studio Editorial System
+   Derived from live inspection of aistudio.google.com:
+   - Warm editorial paper light mode (#F7F6F2 + #FFFFFF sheets)
+   - Authentic AI Studio matte obsidian dark mode (#131314 / #1E1F20 / #282A2C)
+   - Generous whitespace, <= 2 panes max, subtle tonal steps, zero pill spam
+   ============================================================ */
+
+:root {
+  color-scheme: light;
+  --canvas: #F7F6F2;
+  --rail: #F0EFEA;
+  --surface: #FFFFFF;
+  --elevated: #FFFFFF;
+  --surface-sunken: #F2F1EC;
+  --surface-hover: #EAE8E1;
+
+  --text: #1B1C1D;
+  --text-secondary: #474A4D;
+  --text-muted: #767A7F;
+  --divider: rgba(27, 28, 29, 0.09);
+  --control-border: rgba(27, 28, 29, 0.16);
+
+  /* Single disciplined Google Studio Blue */
+  --action: #1A73E8;
+  --action-hover: #1557B0;
+  --on-action: #FFFFFF;
+  --action-subtle: rgba(26, 115, 232, 0.09);
+
+  /* Strictly scoped semantic states (only pass/fail/warn) */
+  --success: #137333;
+  --success-bg: rgba(19, 115, 51, 0.09);
+  --attention: #A85D00;
+  --attention-bg: rgba(176, 96, 0, 0.09);
+  --error: #C5221F;
+  --error-bg: rgba(197, 34, 31, 0.08);
+
+  /* Compatibility aliases */
+  --dio-mint: #137333;
+  --dio-mint-deep: #0D652D;
+  --dio-mint-tint: rgba(19, 115, 51, 0.09);
+  --dio-sky: #1A73E8;
+  --dio-sky-deep: #174EA6;
+  --dio-sky-tint: rgba(26, 115, 232, 0.09);
+  --dio-amber: #A85D00;
+  --dio-amber-deep: #8D4B00;
+  --dio-amber-tint: rgba(176, 96, 0, 0.09);
+  --dio-coral: #C5221F;
+  --dio-coral-deep: #A50E0E;
+  --dio-coral-tint: rgba(197, 34, 31, 0.08);
+  --dio-rose: #B80672;
+  --dio-rose-deep: #9C166B;
+  --dio-rose-tint: rgba(184, 6, 114, 0.08);
+
+  /* Studio Code Editor Pane */
+  --code-bg: #15171A;
+  --code-surface: #1D2025;
+  --code-border: rgba(255, 255, 255, 0.09);
+  --code-text: #E6EDF3;
+  --code-muted: #8E95A0;
+  --code-hl: rgba(138, 180, 248, 0.14);
+  --code-hl-border: #8AB4F8;
+
+  --font-sans: "Inter", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.07);
+  --shadow-3: 0 18px 48px rgba(0, 0, 0, 0.14);
+}
+
+/* Authentic Google AI Studio Matte Obsidian Dark Mode (#131314 / #1E1F20 / #282A2C) */
+html.dim {
+  color-scheme: dark;
+  --canvas: #131314;
+  --rail: #191A1C;
+  --surface: #1E1F20;
+  --elevated: #282A2C;
+  --surface-sunken: #242628;
+  --surface-hover: #2C2E30;
+
+  --text: #E8EAED;
+  --text-secondary: #BDC1C6;
+  --text-muted: #8E918F;
+  --divider: rgba(255, 255, 255, 0.08);
+  --control-border: rgba(255, 255, 255, 0.15);
+
+  --action: #8AB4F8;
+  --action-hover: #AECBFA;
+  --on-action: #062E6F;
+  --action-subtle: rgba(138, 180, 248, 0.13);
+
+  --success: #81C995;
+  --success-bg: rgba(129, 201, 149, 0.13);
+  --attention: #FDD663;
+  --attention-bg: rgba(253, 214, 99, 0.13);
+  --error: #F28B82;
+  --error-bg: rgba(242, 139, 130, 0.14);
+
+  --dio-mint: #81C995;
+  --dio-mint-deep: #A8DAB5;
+  --dio-mint-tint: rgba(129, 201, 149, 0.12);
+  --dio-sky: #8AB4F8;
+  --dio-sky-deep: #AECBFA;
+  --dio-sky-tint: rgba(138, 180, 248, 0.13);
+  --dio-amber: #FDD663;
+  --dio-amber-deep: #FDE293;
+  --dio-amber-tint: rgba(253, 214, 99, 0.12);
+  --dio-coral: #F28B82;
+  --dio-coral-deep: #F6AEA9;
+  --dio-coral-tint: rgba(242, 139, 130, 0.13);
+  --dio-rose: #FF8BCB;
+  --dio-rose-deep: #FFB3DD;
+  --dio-rose-tint: rgba(255, 139, 203, 0.12);
+
+  --code-bg: #0E1013;
+  --code-surface: #16181C;
+  --code-border: rgba(255, 255, 255, 0.08);
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --shadow-3: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
+
+/* Clean tonal surface card — airy padding & soft hairlines */
+.studio-panel {
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: 14px;
+  box-shadow: var(--shadow-1);
+}
+
+.card-paper {
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: 14px;
+}
+
+/* Monochrome muted metadata pill (AI Studio Gallery style) */
+.studio-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+/* Segmented toggle group (AI Studio Preview / Code pill) */
+.studio-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--divider);
+}
+
+.studio-segmented-btn {
+  padding: 4px 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.studio-segmented-btn:hover {
+  color: var(--text);
+}
+
+.studio-segmented-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-1);
+}
+
+.btn-primary {
+  background: var(--action);
+  color: var(--on-action);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-weight: 500;
+  transition: background 140ms ease, opacity 140ms ease;
+  cursor: pointer;
+}
+.btn-primary:hover:not(:disabled) { background: var(--action-hover); }
+.btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.btn-ghost {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  font-weight: 500;
+  transition: background 140ms ease, border-color 140ms ease;
+  cursor: pointer;
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-sunken);
+  border-color: var(--control-border);
+}
+.btn-ghost:disabled { opacity: 0.45; cursor: not-allowed; }
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-rise { animation: rise 180ms ease-out both; }
+
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.animate-slide-right { animation: slideInRight 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+@keyframes slideInLeft {
+  from { opacity: 0; transform: translateX(-24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.animate-slide-left { animation: slideInLeft 180ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+
+/* Subtle studio scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--divider); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--control-border); }

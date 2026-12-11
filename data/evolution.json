@@ -1,0 +1,121 @@
+{
+  "stages": [
+    {
+      "version": "v1.2.3",
+      "badge": "当前已上线基线",
+      "status": "live",
+      "title": "动态资源中心 CMS + 9 表数据库 + 单机内存 WAF",
+      "summary": "commit 7c7d4d0，25 个 REST API、59 条已迁移资源（39 篇共 13 万字长文）、22 项 pytest 全绿。当前在中小规模下响应 1~3ms，非常轻盈。",
+      "highlights": [
+        "catalog_items 复合 B-Tree 索引 (status, type, sort_order)",
+        "OrderedDict 4096 上限 O(1) LRU + deque 60s 滑窗限流",
+        "sync_v12_frontend.py 有向有环图 BFS 同步",
+        "nh3 DOM 树白名单净化 + 多键稳定排序分页"
+      ]
+    },
+    {
+      "version": "v1.3",
+      "badge": "预测近期修补",
+      "status": "next",
+      "title": "性能修补与内容治理强化（文章 > 200 篇 / 答卷 > 5,000 条）",
+      "summary": "当老师与团队持续扩充科普文章和问卷样本，把全表拉进 Python 内存再解析 HTML 与排序会成为第一个 CPU/内存拐点。",
+      "highlights": [
+        "SQL 索引下推分页 + 预计算 plain_text / char_count 列",
+        "拆出规范化 catalog_item_tags 多对多联合索引表",
+        "CMS 长文编辑器新增版本历史撤销栈（Undo / Redo 双栈）"
+      ]
+    },
+    {
+      "version": "v1.4",
+      "badge": "预测中期演进",
+      "status": "planned",
+      "title": "智能毫秒检索、多级树形目录与分布式状态共享",
+      "summary": "随着公开访问量与多实例扩容需求上升，搜索引擎体验与跨实例限流成为核心修补目标。",
+      "highlights": [
+        "倒排词索引表（GIN tsvector）+ 搜索框 Trie 前缀自动补全",
+        "多级 ADHD 专题分类树 & h2→h3→h4 嵌套导读大纲树",
+        "SecurityTracker 抽象切换 Redis（共享限流与会话）+ 异步导出 FIFO 队列"
+      ]
+    },
+    {
+      "version": "v2.0",
+      "badge": "预测远期跃迁",
+      "status": "vision",
+      "title": "科研大样本引擎 × ADHD 知识图谱推荐（对齐知幻 Graphify）",
+      "summary": "把『心理自测维度 ↔ 表现症状 ↔ 科普长文 ↔ 专注工具』连成语义关联网络，并支撑数万至十万级科研样本零 OOM 分析导出。",
+      "highlights": [
+        "文章-症状-工具带权知识图谱（邻接表存储 + 2 跳 BFS 推荐）",
+        "小顶堆 Top-K 热门聚合替换全量排序",
+        "数据库游标分批 + 流式外存归并 CSV 导出"
+      ]
+    }
+  ],
+  "repairs": [
+    {
+      "id": "repair_1",
+      "version": "v1.3",
+      "title": "修补 1：SQL 索引下推分页 + 预计算纯文本列（消灭每次搜索重复解析 HTML）",
+      "chapters": ["ch1", "ch7"],
+      "current_pain": "list_public_catalog_items() 与 search_catalog() 每次请求都把已发布行全拉进 Python 内存，且逐篇重跑 _ArticleHTMLParser() 剥离 HTML 标签；ages_json 打包在字符串里无法走索引。",
+      "trigger": "文章数突破 200~500 篇，或公开并发搜索上升导致 Render 512MB 容器 CPU 飙高。",
+      "solution": "1) 写入/发布时预计算持久化列 plain_text、char_count（空间换时间）；2) 拆出 catalog_item_tags(item_id, tag_type, tag_value) 关联表建联合 B+ 树索引；3) 常规分页全部下推给 SQL WHERE ... ORDER BY ... LIMIT/OFFSET，用 EXPLAIN QUERY PLAN 验证零全表扫描。",
+      "code_ref": { "file": "backend/app/catalog.py", "start_line": 870, "end_line": 911, "label": "catalog.py L870-L911" },
+      "lab_action": { "kind": "explain_sql", "preset_id": "composite_index_hit", "label": "去实验台实测 B+ 树索引 EXPLAIN" }
+    },
+    {
+      "id": "repair_2",
+      "version": "v1.4",
+      "title": "修补 2：全文线性扫描 → 倒排词索引 + Trie 前缀搜索提示",
+      "chapters": ["ch4", "ch7"],
+      "current_pain": "search_catalog() 对所有 N 篇长文逐篇扫描正文，时间复杂度 O(N·L)，即使单篇串匹配极快，总体耗时仍随全站总字数线性恶化。",
+      "trigger": "站内积累数百篇科普、案例、FAQ（总字数破百万），或用户期待搜索框实时下拉补全。",
+      "solution": "1) 维护『关键词 → [文章 ID 与权重]』倒排索引表（PostgreSQL GIN tsvector 或词索引表），先交集缩到极少数候选篇再打分；2) 搜索提示框使用 Trie 树（严蔚敏 9.2.3 键树）按前缀 O(词长) 毫秒联想。",
+      "code_ref": { "file": "backend/app/catalog.py", "start_line": 812, "end_line": 847, "label": "catalog.py L812-L847" },
+      "lab_action": { "kind": "benchmark", "exp_id": "inverted_vs_scan", "label": "实测真实 13 万字倒排索引加速比" }
+    },
+    {
+      "id": "repair_3",
+      "version": "v1.3",
+      "title": "修补 3：CMS 后台版本历史撤销栈（Undo/Redo）与异步导出 FIFO 队列",
+      "chapters": ["ch3"],
+      "current_pain": "管理员编辑万字长文误删保存后无法一键回滚；大规模科研数据导出同步阻塞请求线程；前台需刷新才见最新改动。",
+      "trigger": "多人协作编辑内容，或单次科研导出数据突破万行。",
+      "solution": "1) 新增 catalog_revisions 与编辑器 Undo/Redo 双栈（操作压撤销栈，撤销弹出压重做栈，新改动清空重做栈）；2) 大数据导出改入 FIFO 异步任务队列；3) 前台可见时低频轮询轻量 /catalog/version 实现无感更新。",
+      "code_ref": { "file": "backend/app/catalog.py", "start_line": 273, "end_line": 308, "label": "catalog.py L273-L308" },
+      "lab_action": { "kind": "benchmark", "exp_id": "deque_vs_list", "label": "实测 deque 队列 vs list 耗时差" }
+    },
+    {
+      "id": "repair_4",
+      "version": "v1.4",
+      "title": "修补 4：单进程内存 OrderedDict + deque WAF → Redis 分布式共享状态",
+      "chapters": ["ch2", "ch3", "ch7"],
+      "current_pain": "SecurityTracker 把限流滑窗、封禁名单与防爆破计数器存在单进程 Python 内存里，容器重启会清零，多实例部署时各节点状态割裂。",
+      "trigger": "Render 从免费单实例升级为多实例高可用部署，或遭遇跨节点持续爬虫。",
+      "solution": "将 SecurityTracker 抽象为统一存储接口（本地开发默认内存 OrderedDict + deque，线上切换 Redis），底层本质仍是哈希表 + 双向链表 + 队列/跳表。",
+      "code_ref": { "file": "backend/app/middleware_security.py", "start_line": 99, "end_line": 172, "label": "middleware_security.py L99-L172" },
+      "lab_action": { "kind": "benchmark", "exp_id": "hash_vs_linear", "label": "实测散列表查重 vs 线性扫描" }
+    },
+    {
+      "id": "repair_5",
+      "version": "v2.0",
+      "title": "修补 5：扁平推荐 → 多级分类树 + ADHD 知识图谱推荐引擎（对齐 Graphify）",
+      "chapters": ["ch5", "ch6"],
+      "current_pain": "get_article_detail() 目前仅靠同 blog_kind / ages 交集做 1 跳扁平推荐，TOC 也仅支持平铺 h2；与知幻正在探索的 Graphify 知识图谱尚未打通。",
+      "trigger": "上线『自测维度 → 症状科普 → 专注工具』个性化路径推荐与多层级大纲导航。",
+      "solution": "1) 多级专题与 h2→h3→h4 目录用树结构（孩子兄弟/父指针 + 先序遍历）；2) 构建『症状-文章-游戏-工具』带权邻接表图，从用户高分维度跑 2 跳 BFS 按权重推荐最贴近资源。",
+      "code_ref": { "file": "scripts/sync_v12_frontend.py", "start_line": 114, "end_line": 186, "label": "sync_v12_frontend.py L114-L186" },
+      "lab_action": { "kind": "viz", "viz_id": "ch6", "label": "打开有向有环图 BFS 交互仿真器" }
+    },
+    {
+      "id": "repair_6",
+      "version": "v2.0",
+      "title": "修补 6：全量排序 Top-K 与全内存导出 → 小顶堆 Top-K + 流式外存归并导出",
+      "chapters": ["ch8"],
+      "current_pain": "services.py 中 top_targets 用 sorted(...)[:8] 全量排序；export_records_csv() 用内存 StringIO 一次性拼接整张表。",
+      "trigger": "高校大范围发放问卷，回收数万至十万条科研答卷与交互遥测记录。",
+      "solution": "1) 改用 heapq.nlargest(8, ...) 维护大小 K=8 的小顶堆，时间从 O(N log N) 降至 O(N log 8)，额外空间仅 O(8)；2) 改用数据库游标分批拉取 + StreamingResponse 流式吐出，借鉴外部多路归并思想避免 OOM。",
+      "code_ref": { "file": "backend/app/services.py", "start_line": 656, "end_line": 659, "label": "services.py L656-L659" },
+      "lab_action": { "kind": "benchmark", "exp_id": "heap_vs_sort", "label": "实测 60,000 目标小顶堆 Top-8 加速比" }
+    }
+  ]
+}

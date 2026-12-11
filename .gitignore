@@ -1,0 +1,29 @@
+# Python & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node & build artifacts
+frontend/node_modules/
+frontend/dist/
+build/
+release/
+*.spec
+deploy_*.zip
+
+# Local runtime databases & user state (NEVER commit personal progress or secrets!)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+user_data/
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# Netlify local state
+.netlify/
+.DS_Store
+Thumbs.db
